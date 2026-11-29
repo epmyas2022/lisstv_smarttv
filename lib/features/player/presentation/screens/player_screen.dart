@@ -1,0 +1,696 @@
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:lisstv_smarttv/app/config/app_config.dart';
+import 'package:lisstv_smarttv/app/theme/app_colors.dart';
+import 'package:lisstv_smarttv/core/error/app_failure.dart';
+import 'package:lisstv_smarttv/features/home/presentation/controllers/continue_watching_controller.dart';
+import 'package:lisstv_smarttv/features/player/data/local_hls_prefetch_proxy.dart';
+import 'package:lisstv_smarttv/features/player/domain/entities/playback_request.dart';
+import 'package:lisstv_smarttv/features/player/domain/entities/stream_source.dart';
+import 'package:lisstv_smarttv/features/player/presentation/controllers/playback_progress_sync.dart';
+import 'package:lisstv_smarttv/features/player/presentation/controllers/player_controller.dart';
+import 'package:lisstv_smarttv/features/player/presentation/widgets/next_episode_banner.dart';
+import 'package:lisstv_smarttv/features/player/presentation/widgets/player_controls_overlay.dart';
+import 'package:lisstv_smarttv/features/player/presentation/widgets/player_error_overlay.dart';
+import 'package:lisstv_smarttv/platform/tv_launcher/tv_launcher_providers.dart';
+import 'package:video_player/video_player.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
+
+class PlayerScreen extends ConsumerStatefulWidget {
+  const PlayerScreen({
+    super.key,
+    required this.request,
+    required this.onBack,
+    this.needsHydration = false,
+  });
+
+  final PlaybackRequest request;
+  final VoidCallback onBack;
+  final bool needsHydration;
+
+  @override
+  ConsumerState<PlayerScreen> createState() => _PlayerScreenState();
+}
+
+class _PlayerScreenState extends ConsumerState<PlayerScreen>
+    with WidgetsBindingObserver {
+  static const _seekStepSeconds = 10;
+  static const _controlsHideDuration = Duration(milliseconds: 2800);
+
+  VideoPlayerController? _videoController;
+  LocalHlsPrefetchProxy? _hlsProxy;
+  PlaybackProgressSync? _progressSync;
+  PlaybackRequest? _activeRequest;
+  StreamSource? _streamSource;
+  bool _usingFallback = false;
+  bool _loading = true;
+  bool _showControls = true;
+  bool _muted = false;
+  bool _hasFlushedOnExit = false;
+  bool _exiting = false;
+  bool _handlingPlaybackError = false;
+  bool _didFocusNextBanner = false;
+  String? _error;
+  Timer? _hideTimer;
+  final FocusNode _rootFocusNode = FocusNode(debugLabel: 'player_root');
+  final FocusNode _playFocusNode = FocusNode(debugLabel: 'player_play_btn');
+  final FocusNode _nextEpisodeFocusNode = FocusNode(
+    debugLabel: 'player_next_episode_btn',
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    WakelockPlus.enable();
+    _loadSession(widget.request, needsHydration: widget.needsHydration);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _hideTimer?.cancel();
+    _videoController?.removeListener(_onVideoTick);
+    _videoController?.dispose();
+    unawaited(_hlsProxy?.dispose());
+    _rootFocusNode.dispose();
+    _playFocusNode.dispose();
+    _nextEpisodeFocusNode.dispose();
+    WakelockPlus.disable();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) {
+      _videoController?.pause();
+      unawaited(_flushProgress());
+    }
+  }
+
+  Future<void> _loadSession(
+    PlaybackRequest request, {
+    bool needsHydration = false,
+  }) async {
+    setState(() {
+      _loading = true;
+      _error = null;
+      _usingFallback = false;
+      _handlingPlaybackError = false;
+      _didFocusNextBanner = false;
+    });
+
+    try {
+      final session = await ref.read(playbackSessionResolverProvider).resolve(
+            request,
+            needsHydration: needsHydration,
+          );
+      if (!mounted) return;
+      _activeRequest = session.request;
+      _streamSource = session.source;
+      _progressSync = PlaybackProgressSync(
+        item: session.request.toContinueWatchingItem(),
+        continueRepo: ref.read(continueWatchingRepositoryProvider),
+        tvBridge: ref.read(tvLauncherBridgeProvider),
+      );
+
+      final primary = session.source.primaryUrl;
+      final fallback = session.source.resolvedFallbackUrl;
+      if (primary != null) {
+        await _initVideo(primary, session.source.effectiveHeaders,
+            startSeconds: session.request.startTime);
+      } else if (fallback != null) {
+        _usingFallback = true;
+        await _initVideo(fallback, session.source.effectiveHeaders,
+            startSeconds: session.request.startTime);
+      } else {
+        throw const StreamUnavailableFailure(
+          'No se encontró ninguna fuente reproducible.',
+        );
+      }
+    } on AppFailure catch (failure) {
+      if (mounted) setState(() => _error = failure.message);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = 'Error al iniciar la reproducción.');
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  bool _isHlsUrl(String url) {
+    final lower = url.toLowerCase();
+    return lower.contains('m3u8') ||
+        lower.contains('/api/video/m3u8') ||
+        lower.contains('.txt') ||
+        lower.contains('master.') ||
+        lower.contains('index.');
+  }
+
+  Future<void> _releaseCurrentController() async {
+    final oldProxy = _hlsProxy;
+    _hlsProxy = null;
+    final old = _videoController;
+    if (old != null) {
+      _videoController = null;
+      old.removeListener(_onVideoTick);
+      if (mounted) setState(() {});
+      try {
+        await old.pause();
+      } catch (_) {}
+      try {
+        await old.dispose();
+      } catch (_) {}
+    }
+    try {
+      await oldProxy?.dispose();
+    } catch (_) {}
+  }
+
+  Future<void> _initVideo(
+    String url,
+    Map<String, String> headers, {
+    double startSeconds = 0,
+    VideoFormat? formatOverride,
+    bool allowPrefetchProxy = true,
+  }) async {
+    await _releaseCurrentController();
+    if (!mounted) return;
+
+    final isHls = formatOverride == VideoFormat.hls || _isHlsUrl(url);
+    var playbackUri = Uri.parse(url);
+    var effectiveHeaders = headers;
+
+    if (isHls && allowPrefetchProxy) {
+      final proxy = LocalHlsPrefetchProxy(
+        preferMaxQuality: true,
+        prefetchAhead: 3,
+        maxCachedSegments: 10,
+      );
+      final localUri = await proxy.start(
+        manifestUri: playbackUri,
+        headers: headers,
+      );
+      if (!mounted) {
+        await proxy.dispose();
+        return;
+      }
+      if (localUri != null) {
+        _hlsProxy = proxy;
+        playbackUri = localUri;
+        effectiveHeaders = const {};
+      }
+    }
+
+    final formatHint = formatOverride ?? (isHls ? VideoFormat.hls : null);
+    final controller = VideoPlayerController.networkUrl(
+      playbackUri,
+      formatHint: formatHint,
+      httpHeaders: effectiveHeaders,
+    );
+
+    try {
+      await controller.initialize();
+      if (!mounted) {
+        await controller.dispose();
+        return;
+      }
+      _videoController = controller;
+      if (startSeconds > 0) {
+        await controller.seekTo(Duration(seconds: startSeconds.floor()));
+      }
+      await controller.setVolume(_muted ? 0.0 : 1.0);
+      controller.addListener(_onVideoTick);
+      await controller.play();
+      _scheduleControlsHide(forceSchedule: true);
+      if (mounted) {
+        setState(() => _showControls = true);
+        _focusPlayButton();
+      }
+    } catch (_) {
+      await controller.dispose();
+      if (!mounted) return;
+      if (_hlsProxy != null) {
+        // Retry directly without the local prefetch proxy if proxy playback failed.
+        await _initVideo(
+          url,
+          headers,
+          startSeconds: startSeconds,
+          formatOverride: formatHint,
+          allowPrefetchProxy: false,
+        );
+        return;
+      }
+      if (formatHint == null) {
+        // Retry as HLS in case an opaque CDN URL serves an m3u8 playlist.
+        await _initVideo(
+          url,
+          headers,
+          startSeconds: startSeconds,
+          formatOverride: VideoFormat.hls,
+          allowPrefetchProxy: allowPrefetchProxy,
+        );
+        return;
+      }
+      final fallback = _streamSource?.resolvedFallbackUrl;
+      if (!_usingFallback && fallback != null && fallback != url) {
+        _usingFallback = true;
+        await _initVideo(fallback, headers, startSeconds: startSeconds);
+      } else {
+        rethrow;
+      }
+    }
+  }
+
+  void _onVideoTick() {
+    final controller = _videoController;
+    if (controller == null) return;
+    if (controller.value.hasError && !_handlingPlaybackError) {
+      _handlingPlaybackError = true;
+      unawaited(_handleRuntimeError());
+      return;
+    }
+    if (!controller.value.isInitialized) return;
+    final pos = controller.value.position.inMilliseconds / 1000.0;
+    final dur = controller.value.duration.inMilliseconds / 1000.0;
+    _progressSync?.onProgress(currentTime: pos, duration: dur);
+    if (_showControls &&
+        controller.value.isPlaying &&
+        (_hideTimer == null || !_hideTimer!.isActive)) {
+      _scheduleControlsHide(forceSchedule: true);
+    }
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _handleRuntimeError() async {
+    final fallback = _streamSource?.resolvedFallbackUrl;
+    if (!_usingFallback && fallback != null) {
+      await _switchToFallback();
+      _handlingPlaybackError = false;
+      return;
+    }
+    if (mounted) {
+      setState(() => _error = 'Se interrumpió la reproducción del video.');
+    }
+  }
+
+  Future<void> _flushProgress({bool isExit = false}) async {
+    if (isExit) {
+      if (_hasFlushedOnExit) return;
+      _hasFlushedOnExit = true;
+    }
+    final controller = _videoController;
+    if (controller == null || !controller.value.isInitialized) return;
+    final pos = controller.value.position.inMilliseconds / 1000.0;
+    final dur = controller.value.duration.inMilliseconds / 1000.0;
+    final sync = _progressSync;
+    final continueNotifier =
+        ref.read(continueWatchingControllerProvider.notifier);
+    await sync?.onProgress(currentTime: pos, duration: dur, force: true);
+    await continueNotifier.refresh();
+  }
+
+  void _exitPlayer() {
+    if (_exiting) return;
+    _exiting = true;
+    final controller = _videoController;
+    final initialized = controller?.value.isInitialized ?? false;
+    final pos =
+        initialized ? controller!.value.position.inMilliseconds / 1000.0 : 0.0;
+    final dur =
+        initialized ? controller!.value.duration.inMilliseconds / 1000.0 : 0.0;
+    final sync = _progressSync;
+    final continueNotifier =
+        ref.read(continueWatchingControllerProvider.notifier);
+
+    unawaited(controller?.pause());
+    if (initialized && !_hasFlushedOnExit && sync != null) {
+      _hasFlushedOnExit = true;
+      unawaited(
+        sync
+            .onProgress(currentTime: pos, duration: dur, force: true)
+            .then((_) => continueNotifier.refresh())
+            .catchError((_) {}),
+      );
+    }
+    if (mounted) widget.onBack();
+  }
+
+  void _focusPlayButton() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_showControls) return;
+      if (_playFocusNode.canRequestFocus) {
+        _playFocusNode.requestFocus();
+      }
+    });
+  }
+
+  void _hideControls() {
+    if (!_showControls) return;
+    setState(() => _showControls = false);
+    if (_nextEpisodeFocusNode.context != null &&
+        _nextEpisodeFocusNode.canRequestFocus) {
+      _nextEpisodeFocusNode.requestFocus();
+    } else if (_rootFocusNode.canRequestFocus) {
+      _rootFocusNode.requestFocus();
+    }
+  }
+
+  void _revealControls({
+    bool requestPlayFocus = false,
+    bool forceSchedule = false,
+  }) {
+    final wasHidden = !_showControls;
+    if (wasHidden) {
+      setState(() => _showControls = true);
+    }
+    if (wasHidden || requestPlayFocus || _rootFocusNode.hasPrimaryFocus) {
+      _focusPlayButton();
+    }
+    _scheduleControlsHide(forceSchedule: forceSchedule);
+  }
+
+  void _scheduleControlsHide({bool forceSchedule = false}) {
+    _hideTimer?.cancel();
+    final playing = _videoController?.value.isPlaying ?? false;
+    if (!playing && !forceSchedule) return;
+    _hideTimer = Timer(_controlsHideDuration, () {
+      if (mounted && (_videoController?.value.isPlaying ?? false)) {
+        _hideControls();
+      }
+    });
+  }
+
+  void _togglePlay() {
+    final controller = _videoController;
+    if (controller == null) return;
+    if (controller.value.isPlaying) {
+      controller.pause();
+      _flushProgress();
+      _hideTimer?.cancel();
+      final wasHidden = !_showControls;
+      setState(() => _showControls = true);
+      if (wasHidden || _rootFocusNode.hasPrimaryFocus) {
+        _focusPlayButton();
+      }
+    } else {
+      controller.play();
+      _revealControls(forceSchedule: true);
+    }
+  }
+
+  void _seekBy(int deltaSeconds) {
+    final controller = _videoController;
+    if (controller == null || !controller.value.isInitialized) return;
+    final target = controller.value.position + Duration(seconds: deltaSeconds);
+    final clamped = target < Duration.zero
+        ? Duration.zero
+        : (target > controller.value.duration ? controller.value.duration : target);
+    controller.seekTo(clamped);
+    _revealControls();
+  }
+
+  void _toggleMute() {
+    final controller = _videoController;
+    if (controller == null) return;
+    setState(() => _muted = !_muted);
+    controller.setVolume(_muted ? 0.0 : 1.0);
+    _revealControls();
+  }
+
+  Future<void> _switchToFallback() async {
+    final fallback = _streamSource?.resolvedFallbackUrl;
+    if (fallback == null || _usingFallback) return;
+    final currentPos =
+        (_videoController?.value.position.inMilliseconds ?? 0) / 1000.0;
+    setState(() {
+      _usingFallback = true;
+      _loading = true;
+    });
+    try {
+      await _initVideo(
+        fallback,
+        _streamSource?.effectiveHeaders ?? const {},
+        startSeconds: currentPos,
+      );
+    } catch (_) {
+      if (mounted) setState(() => _error = 'No se pudo cargar la fuente alternativa.');
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  void _playNextEpisode() {
+    if (_loading) return;
+    final next = _activeRequest?.next;
+    if (next == null) return;
+
+    final controller = _videoController;
+    final initialized = controller?.value.isInitialized ?? false;
+    final pos =
+        initialized ? controller!.value.position.inMilliseconds / 1000.0 : 0.0;
+    final dur =
+        initialized ? controller!.value.duration.inMilliseconds / 1000.0 : 0.0;
+    final sync = _progressSync;
+    final continueNotifier =
+        ref.read(continueWatchingControllerProvider.notifier);
+
+    if (initialized && sync != null) {
+      unawaited(
+        sync
+            .onProgress(currentTime: pos, duration: dur, force: true)
+            .then((_) => continueNotifier.refresh())
+            .catchError((_) {}),
+      );
+    }
+
+    _hideTimer?.cancel();
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    final nextRequest = PlaybackRequest.fromContinueWatching(next);
+    unawaited(
+      _releaseCurrentController().then((_) {
+        if (!mounted) return;
+        _loadSession(nextRequest, needsHydration: nextRequest.context == null);
+      }),
+    );
+  }
+
+  bool _isSelectKey(LogicalKeyboardKey key) {
+    return key == LogicalKeyboardKey.select ||
+        key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter ||
+        key == LogicalKeyboardKey.gameButtonA;
+  }
+
+  KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
+    if (_error != null) return KeyEventResult.ignored;
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+
+    if (key == LogicalKeyboardKey.mediaPlayPause ||
+        key == LogicalKeyboardKey.space) {
+      _togglePlay();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.mediaPlay &&
+        !(_videoController?.value.isPlaying ?? false)) {
+      _togglePlay();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.mediaPause &&
+        (_videoController?.value.isPlaying ?? false)) {
+      _togglePlay();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.mediaFastForward) {
+      _seekBy(_seekStepSeconds);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.mediaRewind) {
+      _seekBy(-_seekStepSeconds);
+      return KeyEventResult.handled;
+    }
+    if (!_showControls) {
+      if (_nextEpisodeFocusNode.hasFocus) {
+        if (key == LogicalKeyboardKey.arrowDown ||
+            key == LogicalKeyboardKey.arrowUp) {
+          _revealControls(requestPlayFocus: true);
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      }
+      if (key == LogicalKeyboardKey.arrowLeft) {
+        _seekBy(event is KeyRepeatEvent ? -30 : -_seekStepSeconds);
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.arrowRight) {
+        _seekBy(event is KeyRepeatEvent ? 30 : _seekStepSeconds);
+        return KeyEventResult.handled;
+      }
+      if (_isSelectKey(key)) {
+        _togglePlay();
+        return KeyEventResult.handled;
+      }
+      _revealControls(requestPlayFocus: true);
+      return KeyEventResult.handled;
+    }
+    if (_rootFocusNode.hasPrimaryFocus) {
+      if (_isSelectKey(key)) {
+        _togglePlay();
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.arrowLeft ||
+          key == LogicalKeyboardKey.arrowRight ||
+          key == LogicalKeyboardKey.arrowUp ||
+          key == LogicalKeyboardKey.arrowDown) {
+        _focusPlayButton();
+        return KeyEventResult.handled;
+      }
+    }
+    _scheduleControlsHide();
+    return KeyEventResult.ignored;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = _videoController;
+    final initialized = controller?.value.isInitialized ?? false;
+    final positionSec =
+        initialized ? controller!.value.position.inMilliseconds / 1000.0 : 0.0;
+    final durationSec =
+        initialized ? controller!.value.duration.inMilliseconds / 1000.0 : 0.0;
+    final remainingSec = durationSec - positionSec;
+    final showNextBanner = !_loading &&
+        _error == null &&
+        initialized &&
+        durationSec > 0 &&
+        remainingSec <= AppConfig.completionThresholdSeconds &&
+        _activeRequest?.next != null;
+
+    if (!showNextBanner && _didFocusNextBanner) {
+      _didFocusNextBanner = false;
+    } else if (showNextBanner && !_didFocusNextBanner) {
+      _didFocusNextBanner = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            _nextEpisodeFocusNode.context != null &&
+            _nextEpisodeFocusNode.canRequestFocus) {
+          _nextEpisodeFocusNode.requestFocus();
+        }
+      });
+    }
+
+    final canSwitchFallback = !_usingFallback &&
+        _streamSource?.resolvedFallbackUrl != null &&
+        _streamSource?.resolvedFallbackUrl != _streamSource?.primaryUrl;
+
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        if (_showControls && (controller?.value.isPlaying ?? false)) {
+          _hideControls();
+        } else {
+          _exitPlayer();
+        }
+      },
+      child: Focus(
+        focusNode: _rootFocusNode,
+        autofocus: true,
+        onKeyEvent: _handleKey,
+        child: Scaffold(
+          backgroundColor: Colors.black,
+          body: Stack(
+            fit: StackFit.expand,
+            children: [
+              if (_error != null)
+                PlayerErrorOverlay(
+                  message: _error!,
+                  onRetry: () => _loadSession(
+                    _activeRequest ?? widget.request,
+                    needsHydration: widget.needsHydration,
+                  ),
+                  onBack: widget.onBack,
+                )
+              else if (_loading || !initialized)
+                const Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      CircularProgressIndicator(color: AppColors.brand),
+                      SizedBox(height: 16),
+                      Text(
+                        'Cargando reproducción...',
+                        style: TextStyle(
+                          color: AppColors.textPrimary,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              else
+                Center(
+                  child: AspectRatio(
+                    aspectRatio: controller!.value.aspectRatio > 0
+                        ? controller.value.aspectRatio
+                        : 16 / 9,
+                    child: VideoPlayer(controller),
+                  ),
+                ),
+              if (!_loading && _error == null && initialized)
+                FocusTraversalGroup(
+                  policy: ReadingOrderTraversalPolicy(),
+                  child: PlayerControlsOverlay(
+                    visible: _showControls,
+                    title: _activeRequest?.title ?? widget.request.title ?? '',
+                    isPlaying: controller!.value.isPlaying,
+                    isMuted: _muted,
+                    positionSeconds: positionSec,
+                    durationSeconds: durationSec,
+                    onTogglePlay: _togglePlay,
+                    onSeekBack: () => _seekBy(-_seekStepSeconds),
+                    onSeekForward: () => _seekBy(_seekStepSeconds),
+                    onToggleMute: _toggleMute,
+                    onBack: _exitPlayer,
+                    canSwitchFallback: canSwitchFallback,
+                    onSwitchFallback: _switchToFallback,
+                    playButtonFocusNode: _playFocusNode,
+                    onMoveRightToNextEpisode: showNextBanner
+                        ? () {
+                            if (_nextEpisodeFocusNode.context != null &&
+                                _nextEpisodeFocusNode.canRequestFocus) {
+                              _nextEpisodeFocusNode.requestFocus();
+                            }
+                          }
+                        : null,
+                  ),
+                ),
+              if (showNextBanner)
+                Positioned(
+                  right: AppConfig.tvOverscanHorizontal,
+                  bottom: 130,
+                  child: NextEpisodeBanner(
+                    focusNode: _nextEpisodeFocusNode,
+                    nextTitle: _activeRequest!.next!.title,
+                    onPlayNext: _playNextEpisode,
+                    onMoveDown: () => _revealControls(requestPlayFocus: true),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
