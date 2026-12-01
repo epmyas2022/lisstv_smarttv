@@ -28,7 +28,6 @@ class DetailHeroBackdrop extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final poster = UrlResolver.resolve(detail.image);
     final backdrop = UrlResolver.resolve(
       (detail.backgroundImage != null && detail.backgroundImage!.isNotEmpty)
           ? detail.backgroundImage
@@ -42,9 +41,9 @@ class DetailHeroBackdrop extends StatelessWidget {
               ? CachedNetworkImage(
                   imageUrl: backdrop,
                   fit: BoxFit.cover,
-                  alignment: Alignment.topCenter,
+                  alignment: const Alignment(0.35, -0.25),
                   memCacheWidth: 1280,
-                  fadeInDuration: const Duration(milliseconds: 140),
+                  fadeInDuration: const Duration(milliseconds: 160),
                   fadeOutDuration: Duration.zero,
                   errorWidget: (_, _, _) => const ColoredBox(
                     color: AppColors.surface,
@@ -52,6 +51,7 @@ class DetailHeroBackdrop extends StatelessWidget {
                 )
               : const ColoredBox(color: AppColors.surface),
         ),
+        // Bottom-to-top cinematic fade into page background
         const Positioned.fill(
           child: DecoratedBox(
             decoration: BoxDecoration(
@@ -60,15 +60,16 @@ class DetailHeroBackdrop extends StatelessWidget {
                 end: Alignment.topCenter,
                 colors: [
                   AppColors.background,
-                  Color(0xA6090A0C),
-                  Color(0x33090A0C),
-                  Color(0xB3090A0C),
+                  Color(0xD9090A0C),
+                  Color(0x38090A0C),
+                  Color(0x8C090A0C),
                 ],
-                stops: [0.0, 0.42, 0.78, 1.0],
+                stops: [0.0, 0.28, 0.72, 1.0],
               ),
             ),
           ),
         ),
+        // Left-to-right Netflix-style reading vignette leaving artwork bright on the right
         const Positioned.fill(
           child: DecoratedBox(
             decoration: BoxDecoration(
@@ -76,101 +77,107 @@ class DetailHeroBackdrop extends StatelessWidget {
                 begin: Alignment.centerLeft,
                 end: Alignment.centerRight,
                 colors: [
-                  Color(0xF5090A0C),
-                  Color(0xB3090A0C),
+                  Color(0xFA090A0C),
+                  Color(0xD9090A0C),
+                  Color(0x52090A0C),
                   Colors.transparent,
                 ],
-                stops: [0.0, 0.55, 0.9],
+                stops: [0.0, 0.36, 0.62, 0.92],
               ),
             ),
           ),
         ),
         ConstrainedBox(
-          constraints: BoxConstraints(minHeight: detail.isSerie ? 480 : 460),
+          constraints: BoxConstraints(minHeight: detail.isSerie ? 440 : 480),
           child: Padding(
             padding: EdgeInsets.fromLTRB(
               AppConfig.tvOverscanHorizontal,
-              detail.isSerie ? 76 : 56,
+              detail.isSerie ? 64 : 84,
               AppConfig.tvOverscanHorizontal,
-              32,
+              34,
             ),
             child: Align(
               alignment: Alignment.bottomLeft,
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  if (poster.isNotEmpty) ...[
-                    Container(
-                      width: 185,
-                      height: 278,
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(
-                          color: const Color(0x26FFFFFF),
-                          width: 1.2,
-                        ),
-                        boxShadow: const [
-                          BoxShadow(
-                            color: Color(0xCC000000),
-                            blurRadius: 32,
-                            offset: Offset(0, 14),
-                          ),
-                        ],
-                      ),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(13),
-                        child: CachedNetworkImage(
-                          imageUrl: poster,
-                          fit: BoxFit.cover,
-                          memCacheWidth: 320,
-                          fadeInDuration: const Duration(milliseconds: 120),
-                          fadeOutDuration: Duration.zero,
-                          errorWidget: (_, _, _) => const ColoredBox(
-                            color: AppColors.surfaceHover,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 32),
-                  ],
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 680),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Text(
-                          MediaFormatters.cleanTitle(detail.title),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.displayMedium,
-                        ),
-                        const SizedBox(height: 12),
-                        DetailMetaChips(detail: detail),
-                        if (detail.caption != null &&
-                            detail.caption!.isNotEmpty) ...[
-                          const SizedBox(height: 12),
-                          Text(
-                            detail.caption!,
-                            maxLines: 3,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.bodyLarge,
+                        Container(
+                          width: 4,
+                          height: 15,
+                          decoration: BoxDecoration(
+                            color: AppColors.brand,
+                            borderRadius: BorderRadius.circular(2),
+                            boxShadow: const [
+                              BoxShadow(
+                                color: Color(0x99E50914),
+                                blurRadius: 8,
+                              ),
+                            ],
                           ),
-                        ],
-                        const SizedBox(height: 20),
-                        DetailActionBar(
-                          isFavorite: isFavorite,
-                          playLabel: detail.isSerie
-                              ? 'Ver episodio 1'
-                              : 'Reproducir',
-                          onPlay: onPlay,
-                          onToggleFavorite: onToggleFavorite,
-                          onBack: onBack,
-                          onActionFocused: onActionFocused,
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          detail.isSerie ? 'SERIE' : 'PELÍCULA',
+                          style: const TextStyle(
+                            color: Color(0xCCFFFFFF),
+                            fontSize: 12,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 2.2,
+                          ),
                         ),
                       ],
                     ),
-                  ),
-                ],
+                    const SizedBox(height: 10),
+                    Text(
+                      MediaFormatters.cleanTitle(detail.title),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.displayLarge?.copyWith(
+                        fontSize: 44,
+                        shadows: const [
+                          Shadow(
+                            color: Color(0xB3000000),
+                            blurRadius: 18,
+                            offset: Offset(0, 4),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    DetailMetaChips(detail: detail),
+                    if (detail.caption != null &&
+                        detail.caption!.isNotEmpty) ...[
+                      const SizedBox(height: 14),
+                      Text(
+                        detail.caption!,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                              color: const Color(0xD9FFFFFF),
+                              fontSize: 15.5,
+                              height: 1.5,
+                            ),
+                      ),
+                    ],
+                    const SizedBox(height: 24),
+                    DetailActionBar(
+                      isFavorite: isFavorite,
+                      playLabel: detail.isSerie
+                          ? 'Ver episodio 1'
+                          : 'Reproducir',
+                      onPlay: onPlay,
+                      onToggleFavorite: onToggleFavorite,
+                      onBack: onBack,
+                      onActionFocused: onActionFocused,
+                    ),
+                  ],
+                ),
               ),
             ),
           ),

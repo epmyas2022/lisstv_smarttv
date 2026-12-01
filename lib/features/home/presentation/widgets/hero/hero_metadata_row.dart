@@ -31,9 +31,9 @@ class HeroMetadataRow extends StatelessWidget {
         Text(
           year!,
           style: const TextStyle(
-            color: AppColors.textSecondary,
+            color: Color(0xE6FFFFFF),
             fontSize: 15,
-            fontWeight: FontWeight.w500,
+            fontWeight: FontWeight.w600,
           ),
         ),
       );
@@ -44,9 +44,9 @@ class HeroMetadataRow extends StatelessWidget {
         Text(
           duration!,
           style: const TextStyle(
-            color: AppColors.textSecondary,
+            color: Color(0xCCFFFFFF),
             fontSize: 15,
-            fontWeight: FontWeight.w500,
+            fontWeight: FontWeight.w600,
           ),
         ),
       );
@@ -58,14 +58,14 @@ class HeroMetadataRow extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(6),
-          border: Border.all(color: const Color(0x33FFFFFF)),
+          border: Border.all(color: const Color(0x4DFFFFFF)),
         ),
         child: Text(
           isSerie ? 'SERIE' : 'PELÍCULA',
           style: const TextStyle(
             color: AppColors.textPrimary,
             fontSize: 11,
-            fontWeight: FontWeight.w700,
+            fontWeight: FontWeight.w800,
             letterSpacing: 0.8,
           ),
         ),
@@ -76,10 +76,11 @@ class HeroMetadataRow extends StatelessWidget {
       addDot();
       parts.add(
         Text(
-          tags.take(3).join(', '),
+          tags.take(3).join('  •  '),
           style: const TextStyle(
-            color: AppColors.textSecondary,
+            color: Color(0xCCFFFFFF),
             fontSize: 14,
+            fontWeight: FontWeight.w600,
           ),
         ),
       );

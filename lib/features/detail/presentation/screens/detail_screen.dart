@@ -155,49 +155,63 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
                     margin: const EdgeInsets.symmetric(
                       horizontal: AppConfig.tvOverscanHorizontal,
                     ),
-                    padding: const EdgeInsets.only(top: 24, bottom: 18),
+                    padding: const EdgeInsets.only(top: 20, bottom: 14),
                     decoration: const BoxDecoration(
                       border: Border(
                         top: BorderSide(color: AppColors.surfaceBorder),
                       ),
                     ),
-                    child: Row(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        Text(
-                          'Episodios',
-                          style: Theme.of(context).textTheme.headlineMedium,
-                        ),
-                        const SizedBox(width: 12),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 11,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: const Color(0x14FFFFFF),
-                            borderRadius: BorderRadius.circular(99),
-                          ),
-                          child: Text(
-                            '${currentSeason?.episodes.length ?? 0} '
-                            '${(currentSeason?.episodes.length ?? 0) == 1 ? 'episodio' : 'episodios'}',
-                            style: const TextStyle(
-                              color: AppColors.textSecondary,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
+                        Row(
+                          children: [
+                            Container(
+                              width: 4,
+                              height: 22,
+                              decoration: BoxDecoration(
+                                color: AppColors.brand,
+                                borderRadius: BorderRadius.circular(2),
+                              ),
                             ),
-                          ),
+                            const SizedBox(width: 12),
+                            Text(
+                              'Episodios',
+                              style: Theme.of(context).textTheme.headlineMedium,
+                            ),
+                            const SizedBox(width: 12),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 11,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0x16FFFFFF),
+                                borderRadius: BorderRadius.circular(99),
+                              ),
+                              child: Text(
+                                '${currentSeason?.episodes.length ?? 0} '
+                                '${(currentSeason?.episodes.length ?? 0) == 1 ? 'episodio' : 'episodios'}',
+                                style: const TextStyle(
+                                  color: Color(0xCCFFFFFF),
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
-                        const SizedBox(width: 18),
                         if (detail.seasons.length > 1 &&
-                            activeSeasonKey != null)
-                          Expanded(
-                            child: SeasonSelector(
-                              seasons: detail.seasons,
-                              activeSeason: activeSeasonKey,
-                              onSelectSeason: (s) =>
-                                  setState(() => _selectedSeason = s),
-                            ),
+                            activeSeasonKey != null) ...[
+                          const SizedBox(height: 10),
+                          SeasonSelector(
+                            seasons: detail.seasons,
+                            activeSeason: activeSeasonKey,
+                            onSelectSeason: (s) =>
+                                setState(() => _selectedSeason = s),
                           ),
+                        ],
                       ],
                     ),
                   ),
@@ -207,15 +221,17 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
                     AppConfig.tvOverscanHorizontal,
                     0,
                     AppConfig.tvOverscanHorizontal,
-                    48,
+                    56,
                   ),
                   sliver: SliverList.separated(
                     itemCount: currentSeason?.episodes.length ?? 0,
-                    separatorBuilder: (_, _) => const SizedBox(height: 12),
+                    separatorBuilder: (_, _) => const SizedBox(height: 14),
                     itemBuilder: (_, index) {
                       final ep = currentSeason!.episodes[index];
                       return EpisodeRowTile(
                         episode: ep,
+                        seasonNumber: activeSeasonKey,
+                        fallbackImage: detail.backgroundImage ?? detail.image,
                         onSelect: () => _playEpisode(detail, ep),
                       );
                     },

@@ -1,23 +1,40 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lisstv_smarttv/app/theme/app_colors.dart';
+import 'package:lisstv_smarttv/app/theme/app_typography.dart';
 import 'package:lisstv_smarttv/core/widgets/focus/tv_focusable.dart';
 import 'package:lisstv_smarttv/core/widgets/layout/provider_selector_dialog.dart';
 import 'package:lisstv_smarttv/features/home/presentation/controllers/providers_controller.dart';
 
-class ProviderSelectorButton extends ConsumerWidget {
+class ProviderSelectorButton extends ConsumerStatefulWidget {
   const ProviderSelectorButton({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<ProviderSelectorButton> createState() =>
+      _ProviderSelectorButtonState();
+}
+
+class _ProviderSelectorButtonState
+    extends ConsumerState<ProviderSelectorButton> {
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
     final providersAsync = ref.watch(providersControllerProvider);
     final state = providersAsync.valueOrNull;
     final label = state?.activeProvider?.name ?? 'Servidor';
 
     return TvFocusable(
       ensureVisible: false,
-      focusScale: 1.04,
-      borderRadius: const BorderRadius.all(Radius.circular(10)),
+      focusScale: 1.06,
+      focusBorderColor: Colors.transparent,
+      focusBorderWidth: 0,
+      borderRadius: const BorderRadius.all(Radius.circular(999)),
+      onFocusChange: (focused) {
+        if (_focused != focused) {
+          setState(() => _focused = focused);
+        }
+      },
       onSelect: state == null
           ? null
           : () => showDialog<void>(
@@ -30,11 +47,24 @@ class ProviderSelectorButton extends ConsumerWidget {
                       .selectProvider(id),
                 ),
               ),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOutCubic,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
         decoration: BoxDecoration(
-          color: const Color(0x14FFFFFF),
-          border: Border.all(color: AppColors.surfaceBorder),
+          color: _focused ? Colors.white : const Color(0x18FFFFFF),
+          borderRadius: const BorderRadius.all(Radius.circular(999)),
+          border: Border.all(
+            color: _focused ? Colors.white : const Color(0x24FFFFFF),
+          ),
+          boxShadow: _focused
+              ? const [
+                  BoxShadow(
+                    color: Color(0x40FFFFFF),
+                    blurRadius: 18,
+                  ),
+                ]
+              : null,
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -43,17 +73,18 @@ class ProviderSelectorButton extends ConsumerWidget {
             const SizedBox(width: 8),
             Text(
               label,
-              style: const TextStyle(
-                color: AppColors.textPrimary,
+              style: AppTypography.ui(
+                color: _focused ? AppColors.background : AppColors.textPrimary,
                 fontSize: 14,
-                fontWeight: FontWeight.w600,
+                fontWeight: _focused ? FontWeight.w700 : FontWeight.w600,
+                letterSpacing: -0.1,
               ),
             ),
             const SizedBox(width: 4),
-            const Icon(
+            Icon(
               Icons.keyboard_arrow_down_rounded,
               size: 18,
-              color: AppColors.textSecondary,
+              color: _focused ? AppColors.background : AppColors.textSecondary,
             ),
           ],
         ),

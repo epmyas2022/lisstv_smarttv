@@ -1,8 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:lisstv_smarttv/app/theme/app_colors.dart';
+import 'package:lisstv_smarttv/app/theme/app_typography.dart';
 import 'package:lisstv_smarttv/core/widgets/focus/tv_focusable.dart';
 
-class NavLinkItem extends StatelessWidget {
+class NavLinkItem extends StatefulWidget {
   const NavLinkItem({
     super.key,
     required this.label,
@@ -17,35 +18,81 @@ class NavLinkItem extends StatelessWidget {
   final FocusNode? focusNode;
 
   @override
+  State<NavLinkItem> createState() => _NavLinkItemState();
+}
+
+class _NavLinkItemState extends State<NavLinkItem> {
+  bool _focused = false;
+
+  @override
   Widget build(BuildContext context) {
+    final textColor = _focused
+        ? AppColors.background
+        : (widget.active
+            ? AppColors.textPrimary
+            : const Color(0xB3FFFFFF));
+
     return TvFocusable(
-      focusNode: focusNode,
-      onSelect: onSelect,
-      focusScale: 1.04,
+      focusNode: widget.focusNode,
+      onSelect: widget.onSelect,
+      onFocusChange: (focused) {
+        if (_focused != focused) {
+          setState(() => _focused = focused);
+        }
+      },
+      focusScale: 1.06,
       ensureVisible: false,
-      borderRadius: const BorderRadius.all(Radius.circular(10)),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        color: active ? const Color(0x14FFFFFF) : Colors.transparent,
+      focusBorderColor: Colors.transparent,
+      focusBorderWidth: 0,
+      borderRadius: const BorderRadius.all(Radius.circular(999)),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOutCubic,
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
+        decoration: BoxDecoration(
+          color: _focused ? Colors.white : Colors.transparent,
+          borderRadius: const BorderRadius.all(Radius.circular(999)),
+          boxShadow: _focused
+              ? const [
+                  BoxShadow(
+                    color: Color(0x40FFFFFF),
+                    blurRadius: 18,
+                    spreadRadius: 0,
+                  ),
+                ]
+              : null,
+        ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(
-              label,
-              style: TextStyle(
-                color: active ? AppColors.textPrimary : AppColors.textSecondary,
-                fontSize: 16,
-                fontWeight: active ? FontWeight.w700 : FontWeight.w600,
+              widget.label,
+              style: AppTypography.ui(
+                color: textColor,
+                fontSize: 15.5,
+                fontWeight: _focused
+                    ? FontWeight.w800
+                    : (widget.active ? FontWeight.w700 : FontWeight.w600),
+                letterSpacing: -0.1,
               ),
             ),
             const SizedBox(height: 3),
             AnimatedContainer(
               duration: const Duration(milliseconds: 180),
-              width: active ? 28 : 0,
-              height: 3,
+              curve: Curves.easeOutCubic,
+              width: (!_focused && widget.active) ? 22 : 0,
+              height: 2.5,
               decoration: BoxDecoration(
                 color: AppColors.brand,
                 borderRadius: BorderRadius.circular(99),
+                boxShadow: (!_focused && widget.active)
+                    ? const [
+                        BoxShadow(
+                          color: Color(0x99E50914),
+                          blurRadius: 8,
+                        ),
+                      ]
+                    : null,
               ),
             ),
           ],

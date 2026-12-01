@@ -54,102 +54,148 @@ class TvTopNavbar extends ConsumerWidget {
         return KeyEventResult.ignored;
       },
       child: AnimatedContainer(
-      duration: const Duration(milliseconds: 220),
-      padding: const EdgeInsets.symmetric(
-        horizontal: AppConfig.tvOverscanHorizontal,
-        vertical: 16,
-      ),
-      decoration: BoxDecoration(
-        color: isScrolled ? AppColors.background : Colors.transparent,
-        gradient: isScrolled
-            ? null
-            : const LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [Color(0xE6090A0C), Color(0x66090A0C), Colors.transparent],
-              ),
-        border: isScrolled
-            ? const Border(bottom: BorderSide(color: AppColors.surfaceBorder))
-            : null,
-      ),
-      child: FocusTraversalGroup(
-        policy: ReadingOrderTraversalPolicy(),
-        child: Row(
-          children: [
-            TvFocusable(
-              ensureVisible: false,
-              focusScale: 1.04,
-              onSelect: () => onSelectDestination(TvNavDestination.home),
-              child: const Padding(
-                padding: EdgeInsets.all(4),
-                child: BrandLogo(height: 36),
-              ),
-            ),
-            const SizedBox(width: 24),
-            Expanded(
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    NavLinkItem(
-                      focusNode: primaryFocusNode,
-                      label: 'Inicio',
-                      active: activeDestination == TvNavDestination.home,
-                      onSelect: () => onSelectDestination(TvNavDestination.home),
-                    ),
-                    if (supportsMovies) ...[
-                      const SizedBox(width: 8),
-                      NavLinkItem(
-                        label: 'Películas',
-                        active: activeDestination == TvNavDestination.movies,
-                        onSelect: () =>
-                            onSelectDestination(TvNavDestination.movies),
-                      ),
-                    ],
-                    if (supportsSeries) ...[
-                      const SizedBox(width: 8),
-                      NavLinkItem(
-                        label: 'Series',
-                        active: activeDestination == TvNavDestination.series,
-                        onSelect: () =>
-                            onSelectDestination(TvNavDestination.series),
-                      ),
-                    ],
-                    const SizedBox(width: 8),
-                    NavLinkItem(
-                      label: 'Mi Lista',
-                      active: activeDestination == TvNavDestination.myList,
-                      onSelect: () =>
-                          onSelectDestination(TvNavDestination.myList),
-                    ),
+        duration: const Duration(milliseconds: 220),
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppConfig.tvOverscanHorizontal,
+          vertical: 16,
+        ),
+        decoration: BoxDecoration(
+          color: isScrolled ? AppColors.background : Colors.transparent,
+          gradient: isScrolled
+              ? null
+              : const LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    Color(0xE6090A0C),
+                    Color(0x66090A0C),
+                    Colors.transparent,
                   ],
                 ),
+          border: isScrolled
+              ? const Border(
+                  bottom: BorderSide(color: AppColors.surfaceBorder),
+                )
+              : null,
+        ),
+        child: FocusTraversalGroup(
+          policy: ReadingOrderTraversalPolicy(),
+          child: Row(
+            children: [
+              _NavbarBrandButton(
+                onSelect: () => onSelectDestination(TvNavDestination.home),
               ),
-            ),
-            const SizedBox(width: 16),
-            const ProviderSelectorButton(),
-            const SizedBox(width: 12),
-            _NavbarIconButton(
-              icon: Icons.search_rounded,
-              tooltip: 'Buscar',
-              onSelect: onOpenSearch,
-            ),
-            const SizedBox(width: 10),
-            _NavbarAvatarButton(
-              avatarUrl: user?.avatarUrl,
-              userName: user?.name,
-              onSelect: onOpenProfile,
-            ),
-          ],
+              const SizedBox(width: 24),
+              Expanded(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      NavLinkItem(
+                        focusNode: primaryFocusNode,
+                        label: 'Inicio',
+                        active: activeDestination == TvNavDestination.home,
+                        onSelect: () =>
+                            onSelectDestination(TvNavDestination.home),
+                      ),
+                      if (supportsMovies) ...[
+                        const SizedBox(width: 6),
+                        NavLinkItem(
+                          label: 'Películas',
+                          active: activeDestination == TvNavDestination.movies,
+                          onSelect: () =>
+                              onSelectDestination(TvNavDestination.movies),
+                        ),
+                      ],
+                      if (supportsSeries) ...[
+                        const SizedBox(width: 6),
+                        NavLinkItem(
+                          label: 'Series',
+                          active: activeDestination == TvNavDestination.series,
+                          onSelect: () =>
+                              onSelectDestination(TvNavDestination.series),
+                        ),
+                      ],
+                      const SizedBox(width: 6),
+                      NavLinkItem(
+                        label: 'Mi Lista',
+                        active: activeDestination == TvNavDestination.myList,
+                        onSelect: () =>
+                            onSelectDestination(TvNavDestination.myList),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 16),
+              const ProviderSelectorButton(),
+              const SizedBox(width: 12),
+              _NavbarIconButton(
+                icon: Icons.search_rounded,
+                tooltip: 'Buscar',
+                onSelect: onOpenSearch,
+              ),
+              const SizedBox(width: 10),
+              _NavbarAvatarButton(
+                avatarUrl: user?.avatarUrl,
+                userName: user?.name,
+                onSelect: onOpenProfile,
+              ),
+            ],
+          ),
         ),
       ),
-    ),
     );
   }
 }
 
-class _NavbarAvatarButton extends StatelessWidget {
+class _NavbarBrandButton extends StatefulWidget {
+  const _NavbarBrandButton({required this.onSelect});
+
+  final VoidCallback onSelect;
+
+  @override
+  State<_NavbarBrandButton> createState() => _NavbarBrandButtonState();
+}
+
+class _NavbarBrandButtonState extends State<_NavbarBrandButton> {
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return TvFocusable(
+      ensureVisible: false,
+      focusScale: 1.06,
+      focusBorderColor: Colors.transparent,
+      focusBorderWidth: 0,
+      borderRadius: const BorderRadius.all(Radius.circular(12)),
+      onFocusChange: (focused) {
+        if (_focused != focused) {
+          setState(() => _focused = focused);
+        }
+      },
+      onSelect: widget.onSelect,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOutCubic,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: _focused ? const Color(0x1FFFFFFF) : Colors.transparent,
+          borderRadius: const BorderRadius.all(Radius.circular(12)),
+          border: Border.all(
+            color: _focused ? const Color(0x80FFFFFF) : Colors.transparent,
+            width: 1.5,
+          ),
+        ),
+        child: const BrandWordmark(fontSize: 26),
+      ),
+    );
+  }
+}
+
+class _NavbarAvatarButton extends StatefulWidget {
   const _NavbarAvatarButton({
     required this.avatarUrl,
     required this.userName,
@@ -161,24 +207,55 @@ class _NavbarAvatarButton extends StatelessWidget {
   final VoidCallback onSelect;
 
   @override
+  State<_NavbarAvatarButton> createState() => _NavbarAvatarButtonState();
+}
+
+class _NavbarAvatarButtonState extends State<_NavbarAvatarButton> {
+  bool _focused = false;
+
+  @override
   Widget build(BuildContext context) {
-    final hasAvatar = avatarUrl != null && avatarUrl!.isNotEmpty;
+    final hasAvatar = widget.avatarUrl != null && widget.avatarUrl!.isNotEmpty;
     return TvFocusable(
       ensureVisible: false,
-      focusScale: 1.08,
-      borderRadius: const BorderRadius.all(Radius.circular(24)),
-      onSelect: onSelect,
+      focusScale: 1.10,
+      focusBorderColor: Colors.transparent,
+      focusBorderWidth: 0,
+      borderRadius: const BorderRadius.all(Radius.circular(999)),
+      onFocusChange: (focused) {
+        if (_focused != focused) {
+          setState(() => _focused = focused);
+        }
+      },
+      onSelect: widget.onSelect,
       child: Tooltip(
         message: 'Perfil',
-        child: SizedBox(
-          width: 40,
-          height: 40,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          curve: Curves.easeOutCubic,
+          width: 42,
+          height: 42,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            border: Border.all(
+              color: _focused ? Colors.white : const Color(0x33FFFFFF),
+              width: _focused ? 2.5 : 1.5,
+            ),
+            boxShadow: _focused
+                ? const [
+                    BoxShadow(
+                      color: Color(0x50FFFFFF),
+                      blurRadius: 16,
+                    ),
+                  ]
+                : null,
+          ),
           child: ClipOval(
             child: ColoredBox(
-              color: const Color(0x14FFFFFF),
+              color: const Color(0x18FFFFFF),
               child: hasAvatar
                   ? CachedNetworkImage(
-                      imageUrl: avatarUrl!,
+                      imageUrl: widget.avatarUrl!,
                       width: 40,
                       height: 40,
                       fit: BoxFit.cover,
@@ -189,9 +266,10 @@ class _NavbarAvatarButton extends StatelessWidget {
                       ),
                     )
                   : Center(
-                      child: userName != null && userName!.isNotEmpty
+                      child: widget.userName != null &&
+                              widget.userName!.isNotEmpty
                           ? Text(
-                              userName![0].toUpperCase(),
+                              widget.userName![0].toUpperCase(),
                               style: const TextStyle(
                                 color: AppColors.textPrimary,
                                 fontSize: 16,
@@ -212,7 +290,7 @@ class _NavbarAvatarButton extends StatelessWidget {
   }
 }
 
-class _NavbarIconButton extends StatelessWidget {
+class _NavbarIconButton extends StatefulWidget {
   const _NavbarIconButton({
     required this.icon,
     required this.tooltip,
@@ -224,24 +302,54 @@ class _NavbarIconButton extends StatelessWidget {
   final VoidCallback onSelect;
 
   @override
+  State<_NavbarIconButton> createState() => _NavbarIconButtonState();
+}
+
+class _NavbarIconButtonState extends State<_NavbarIconButton> {
+  bool _focused = false;
+
+  @override
   Widget build(BuildContext context) {
     return TvFocusable(
       ensureVisible: false,
-      focusScale: 1.06,
+      focusScale: 1.08,
+      focusBorderColor: Colors.transparent,
+      focusBorderWidth: 0,
       borderRadius: const BorderRadius.all(Radius.circular(999)),
-      onSelect: onSelect,
+      onFocusChange: (focused) {
+        if (_focused != focused) {
+          setState(() => _focused = focused);
+        }
+      },
+      onSelect: widget.onSelect,
       child: Tooltip(
-        message: tooltip,
-        child: Container(
+        message: widget.tooltip,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          curve: Curves.easeOutCubic,
           width: 42,
           height: 42,
           alignment: Alignment.center,
           decoration: BoxDecoration(
-            color: const Color(0x14FFFFFF),
+            color: _focused ? Colors.white : const Color(0x18FFFFFF),
             shape: BoxShape.circle,
-            border: Border.all(color: AppColors.surfaceBorder),
+            border: Border.all(
+              color: _focused ? Colors.white : const Color(0x24FFFFFF),
+            ),
+            boxShadow: _focused
+                ? const [
+                    BoxShadow(
+                      color: Color(0x40FFFFFF),
+                      blurRadius: 18,
+                    ),
+                  ]
+                : null,
           ),
-          child: Icon(icon, size: 20, color: AppColors.textPrimary),
+          child: Icon(
+            widget.icon,
+            size: 20,
+            color: _focused ? AppColors.background : AppColors.textPrimary,
+          ),
         ),
       ),
     );

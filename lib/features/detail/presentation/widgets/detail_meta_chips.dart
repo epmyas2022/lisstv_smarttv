@@ -14,13 +14,14 @@ class DetailMetaChips extends StatelessWidget {
     final rating = MediaFormatters.cleanRating(detail.rating);
     final year = MediaFormatters.cleanYear(detail.year);
     final duration = detail.duration?.trim() ?? '';
+    final seasonCount = detail.seasons.length;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
         Wrap(
-          spacing: 10,
+          spacing: 12,
           runSpacing: 8,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
@@ -29,51 +30,42 @@ class DetailMetaChips extends StatelessWidget {
               Text(
                 year,
                 style: const TextStyle(
-                  color: AppColors.textPrimary,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w500,
+                  color: Color(0xE6FFFFFF),
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
                 ),
               ),
-            if (duration.isNotEmpty) ...[
-              const Text('•', style: TextStyle(color: AppColors.textMuted)),
+            if (detail.isSerie && seasonCount > 0)
+              Text(
+                '$seasonCount ${seasonCount == 1 ? 'temporada' : 'temporadas'}',
+                style: const TextStyle(
+                  color: Color(0xCCFFFFFF),
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                ),
+              )
+            else if (duration.isNotEmpty)
               Text(
                 duration,
                 style: const TextStyle(
-                  color: AppColors.textSecondary,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w500,
+                  color: Color(0xCCFFFFFF),
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
                 ),
               ),
-            ],
-            const Text('•', style: TextStyle(color: AppColors.textMuted)),
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
               decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(6),
-                border: Border.all(color: const Color(0x38FFFFFF)),
-              ),
-              child: Text(
-                detail.isSerie ? 'SERIE DE TV' : 'PELÍCULA',
-                style: const TextStyle(
-                  color: AppColors.textPrimary,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.4,
-                ),
-              ),
-            ),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-              decoration: BoxDecoration(
-                color: const Color(0x18FFFFFF),
-                borderRadius: BorderRadius.circular(6),
+                borderRadius: BorderRadius.circular(4),
+                border: Border.all(color: const Color(0x59FFFFFF), width: 1),
               ),
               child: const Text(
                 'HD',
                 style: TextStyle(
-                  color: AppColors.textSecondary,
+                  color: Color(0xE6FFFFFF),
                   fontSize: 11,
                   fontWeight: FontWeight.w700,
+                  letterSpacing: 0.6,
                 ),
               ),
             ),
@@ -83,28 +75,28 @@ class DetailMetaChips extends StatelessWidget {
           const SizedBox(height: 10),
           Wrap(
             spacing: 8,
-            runSpacing: 8,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              for (final tag in detail.tags.take(5))
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 4,
-                  ),
-                  decoration: BoxDecoration(
-                    color: const Color(0x14FFFFFF),
-                    borderRadius: BorderRadius.circular(99),
-                    border: Border.all(color: const Color(0x20FFFFFF)),
-                  ),
-                  child: Text(
-                    tag,
-                    style: const TextStyle(
-                      color: AppColors.textSecondary,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w500,
+              for (var i = 0; i < detail.tags.take(5).length; i++) ...[
+                if (i > 0)
+                  const Text(
+                    '•',
+                    style: TextStyle(
+                      color: AppColors.brand,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w800,
                     ),
                   ),
+                Text(
+                  detail.tags[i],
+                  style: const TextStyle(
+                    color: Color(0xB3FFFFFF),
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w500,
+                  ),
                 ),
+              ],
             ],
           ),
         ],

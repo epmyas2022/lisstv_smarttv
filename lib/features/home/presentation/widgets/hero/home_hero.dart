@@ -61,7 +61,7 @@ class HomeHero extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final screenHeight = MediaQuery.sizeOf(context).height;
-    final heroHeight = (screenHeight * 0.58).clamp(380.0, 500.0);
+    final heroHeight = (screenHeight * 0.68).clamp(450.0, 560.0);
 
     final backdrop = UrlResolver.resolve(
       (movie.backgroundImage != null && movie.backgroundImage!.isNotEmpty)
@@ -118,9 +118,9 @@ class HomeHero extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.fromLTRB(
               AppConfig.tvOverscanHorizontal,
-              86,
+              124,
               180,
-              24,
+              28,
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -161,9 +161,20 @@ class HomeHero extends StatelessWidget {
                   title,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.displayMedium,
+                  style: Theme.of(context).textTheme.displayLarge?.copyWith(
+                    fontSize: 42,
+                    height: 1.08,
+                    letterSpacing: -1.0,
+                    shadows: const [
+                      Shadow(
+                        color: Color(0xB3000000),
+                        blurRadius: 18,
+                        offset: Offset(0, 4),
+                      ),
+                    ],
+                  ),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 10),
                 HeroMetadataRow(
                   isSerie: movie.isSerie,
                   year: MediaFormatters.cleanYear(movie.year),
@@ -171,16 +182,17 @@ class HomeHero extends StatelessWidget {
                   tags: movie.tags,
                 ),
                 if (movie.caption != null && movie.caption!.isNotEmpty) ...[
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 10),
                   SizedBox(
-                    width: 600,
+                    width: 620,
                     child: Text(
                       movie.caption!,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                        fontSize: 14,
-                        height: 1.4,
+                      style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                        color: const Color(0xD9FFFFFF),
+                        fontSize: 15,
+                        height: 1.45,
                       ),
                     ),
                   ),

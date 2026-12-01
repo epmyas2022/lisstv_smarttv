@@ -1,67 +1,164 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:lisstv_smarttv/app/theme/app_colors.dart';
+import 'package:lisstv_smarttv/core/utils/url_resolver.dart';
 import 'package:lisstv_smarttv/core/widgets/focus/tv_focusable.dart';
 import 'package:lisstv_smarttv/features/detail/domain/entities/episode.dart';
 
-class EpisodeRowTile extends StatelessWidget {
+class EpisodeRowTile extends StatefulWidget {
   const EpisodeRowTile({
     super.key,
     required this.episode,
     required this.onSelect,
+    this.seasonNumber,
+    this.fallbackImage,
   });
 
   final Episode episode;
   final VoidCallback onSelect;
+  final String? seasonNumber;
+  final String? fallbackImage;
+
+  @override
+  State<EpisodeRowTile> createState() => _EpisodeRowTileState();
+}
+
+class _EpisodeRowTileState extends State<EpisodeRowTile> {
+  bool _focused = false;
 
   @override
   Widget build(BuildContext context) {
+    final ep = widget.episode;
+    final rawThumb =
+        ep.image.isNotEmpty ? ep.image : (widget.fallbackImage ?? '');
+    final thumbUrl = UrlResolver.resolve(rawThumb);
+    final seasonTag = widget.seasonNumber != null
+        ? 'T${widget.seasonNumber} · E${ep.numberEpisode}'
+        : 'E${ep.numberEpisode}';
+
     return TvFocusable(
-      onSelect: onSelect,
+      onSelect: widget.onSelect,
+      onFocusChange: (focused) {
+        if (_focused != focused) setState(() => _focused = focused);
+      },
       focusScale: 1.02,
+      focusBorderColor: Colors.transparent,
+      focusBorderWidth: 0,
       borderRadius: const BorderRadius.all(Radius.circular(14)),
-      child: Container(
-        padding: const EdgeInsets.all(14),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOutCubic,
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
         decoration: BoxDecoration(
-          color: AppColors.surface,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: AppColors.surfaceBorder),
+          color: _focused ? const Color(0xFF1E222B) : const Color(0xFF111318),
+          borderRadius: const BorderRadius.all(Radius.circular(14)),
+          border: Border.all(
+            color: _focused ? Colors.white : const Color(0x14FFFFFF),
+            width: _focused ? 2.0 : 1.0,
+          ),
+          boxShadow: _focused
+              ? const [
+                  BoxShadow(
+                    color: Color(0x33FFFFFF),
+                    blurRadius: 24,
+                    spreadRadius: 0,
+                  ),
+                  BoxShadow(
+                    color: Color(0x80000000),
+                    blurRadius: 20,
+                    offset: Offset(0, 8),
+                  ),
+                ]
+              : null,
         ),
         child: Row(
           children: [
+            SizedBox(
+              width: 36,
+              child: Text(
+                ep.numberEpisode,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: _focused
+                      ? AppColors.textPrimary
+                      : const Color(0x66FFFFFF),
+                  fontSize: 22,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.5,
+                ),
+              ),
+            ),
+            const SizedBox(width: 16),
             ClipRRect(
               borderRadius: BorderRadius.circular(10),
               child: SizedBox(
-                width: 190,
-                height: 108,
+                width: 224,
+                height: 126,
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    if (episode.image.isNotEmpty)
-                      CachedNetworkImage(
-                        imageUrl: episode.image,
-                        fit: BoxFit.cover,
-                        memCacheWidth: 320,
-                        fadeInDuration: const Duration(milliseconds: 100),
-                        fadeOutDuration: Duration.zero,
-                        errorWidget: (_, _, _) => const ColoredBox(
-                          color: AppColors.surfaceHover,
+                    AnimatedScale(
+                      scale: _focused ? 1.05 : 1.0,
+                      duration: const Duration(milliseconds: 200),
+                      curve: Curves.easeOutCubic,
+                      child: thumbUrl.isNotEmpty
+                          ? CachedNetworkImage(
+                              imageUrl: thumbUrl,
+                              fit: BoxFit.cover,
+                              memCacheWidth: 400,
+                              fadeInDuration: const Duration(milliseconds: 120),
+                              fadeOutDuration: Duration.zero,
+                              errorWidget: (_, _, _) => const ColoredBox(
+                                color: AppColors.surfaceHover,
+                              ),
+                            )
+                          : const ColoredBox(color: AppColors.surfaceHover),
+                    ),
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.bottomCenter,
+                          end: Alignment.topCenter,
+                          colors: [
+                            Colors.black.withValues(
+                              alpha: _focused ? 0.35 : 0.55,
+                            ),
+                            Colors.transparent,
+                          ],
                         ),
-                      )
-                    else
-                      const ColoredBox(color: AppColors.surfaceHover),
+                      ),
+                    ),
                     Center(
-                      child: Container(
-                        width: 40,
-                        height: 40,
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 160),
+                        width: _focused ? 48 : 42,
+                        height: _focused ? 48 : 42,
                         decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.65),
+                          color: _focused
+                              ? Colors.white
+                              : Colors.black.withValues(alpha: 0.65),
                           shape: BoxShape.circle,
+                          border: Border.all(
+                            color: _focused
+                                ? Colors.white
+                                : const Color(0x80FFFFFF),
+                            width: 1.5,
+                          ),
+                          boxShadow: _focused
+                              ? const [
+                                  BoxShadow(
+                                    color: Color(0x66FFFFFF),
+                                    blurRadius: 16,
+                                  ),
+                                ]
+                              : null,
                         ),
-                        child: const Icon(
+                        child: Icon(
                           Icons.play_arrow_rounded,
-                          color: AppColors.textPrimary,
-                          size: 24,
+                          color: _focused
+                              ? AppColors.background
+                              : AppColors.textPrimary,
+                          size: _focused ? 28 : 24,
                         ),
                       ),
                     ),
@@ -69,33 +166,68 @@ class EpisodeRowTile extends StatelessWidget {
                 ),
               ),
             ),
-            const SizedBox(width: 20),
+            const SizedBox(width: 24),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(
-                    'Episodio ${episode.numberEpisode}',
-                    style: const TextStyle(
-                      color: AppColors.brand,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                    ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          ep.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: AppColors.textPrimary,
+                            fontSize: 17,
+                            fontWeight:
+                                _focused ? FontWeight.w800 : FontWeight.w700,
+                            letterSpacing: -0.2,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: _focused
+                              ? AppColors.brand
+                              : const Color(0x16FFFFFF),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          seasonTag,
+                          style: TextStyle(
+                            color: _focused
+                                ? AppColors.textPrimary
+                                : const Color(0xB3FFFFFF),
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.4,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    episode.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                  if (episode.caption.isNotEmpty) ...[
-                    const SizedBox(height: 6),
+                  if (ep.caption.isNotEmpty) ...[
+                    const SizedBox(height: 8),
                     Text(
-                      episode.caption,
+                      ep.caption,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodyMedium,
+                      style: TextStyle(
+                        color: _focused
+                            ? const Color(0xD9FFFFFF)
+                            : const Color(0x99FFFFFF),
+                        fontSize: 14,
+                        fontWeight: FontWeight.w500,
+                        height: 1.45,
+                      ),
                     ),
                   ],
                 ],

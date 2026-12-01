@@ -99,9 +99,15 @@ class PosterCard extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.titleMedium?.copyWith(
                             color: AppColors.textPrimary,
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            height: 1.25,
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w700,
+                            height: 1.2,
+                            shadows: const [
+                              Shadow(
+                                color: Color(0xCC000000),
+                                blurRadius: 8,
+                              ),
+                            ],
                           ),
                     ),
                     if (cleanYear.isNotEmpty) ...[
@@ -109,9 +115,9 @@ class PosterCard extends StatelessWidget {
                       Text(
                         cleanYear,
                         style: const TextStyle(
-                          color: AppColors.textSecondary,
+                          color: Color(0xCCFFFFFF),
                           fontSize: 12,
-                          fontWeight: FontWeight.w500,
+                          fontWeight: FontWeight.w600,
                         ),
                       ),
                     ],
