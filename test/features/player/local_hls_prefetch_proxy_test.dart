@@ -114,8 +114,8 @@ void main() {
       Uri.parse('http://127.0.0.1:${proxy.port}/variant?v=0'),
     );
     expect(plStatus, HttpStatus.ok);
-    expect(playlist, contains('/seg?v=0&i=0'));
-    expect(playlist, contains('/seg?v=0&i=3'));
+    expect(playlist, contains('/seg/0/0.ts'));
+    expect(playlist, contains('/seg/0/3.ts'));
     expect(hitCounts['/1080p.m3u8'], 1);
     expect(hitCounts['/720p.m3u8'], isNull);
 
@@ -147,7 +147,7 @@ void main() {
       Uri.parse('http://127.0.0.1:${proxy.port}/variant?v=1'),
     );
     expect(lowPlStatus, HttpStatus.ok);
-    expect(lowPl, contains('/seg?v=1&i=0'));
+    expect(lowPl, contains('/seg/1/0.ts'));
     final (lowSegStatus, lowSegBody) = await _getText(
       client,
       Uri.parse('http://127.0.0.1:${proxy.port}/seg?v=1&i=0'),
@@ -488,5 +488,89 @@ video.m3u8
     expect(body, 'DATA:/seg10.ts');
     expect(sw.elapsedMilliseconds, lessThan(1000));
     expect(proxy.hasInFlightPrefetch(0, 1), isFalse);
+  });
+
+  test('strips #EXT-X-I-FRAME-STREAM-INF tags from rewritten master playlist', () async {
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => upstream.close(force: true));
+
+    upstream.listen((req) async {
+      if (req.uri.path == '/master.m3u8') {
+        req.response.write('''
+#EXTM3U
+#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=1662630,RESOLUTION=1280x720,CODECS="avc1.640020,mp4a.40.2"
+/index-v1-a1.m3u8
+#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=167366,RESOLUTION=1280x720,CODECS="avc1.640020",URI="/iframes-v1-a1.m3u8"
+''');
+      } else {
+        req.response.statusCode = HttpStatus.notFound;
+      }
+      await req.response.close();
+    });
+
+    final proxy = LocalHlsPrefetchProxy();
+    addTearDown(proxy.dispose);
+
+    final localUri = await proxy.start(
+      manifestUri: Uri.parse('http://127.0.0.1:${upstream.port}/master.m3u8'),
+    );
+    expect(localUri, isNotNull);
+
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+
+    final (status, body) = await _getText(client, localUri!);
+    expect(status, HttpStatus.ok);
+    expect(body, isNot(contains('#EXT-X-I-FRAME-STREAM-INF')));
+    expect(body, contains('#EXT-X-STREAM-INF:'));
+    expect(body, contains('/variant?v=0'));
+  });
+
+  test('rewrites media playlist segments to .ts URLs and sets explicit headers', () async {
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => upstream.close(force: true));
+
+    upstream.listen((req) async {
+      if (req.uri.path == '/media.m3u8') {
+        req.response.write('''
+#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:4
+#EXTINF:4.0,
+/seg0.ts
+#EXT-X-ENDLIST
+''');
+      } else if (req.uri.path == '/seg0.ts') {
+        req.response.add(utf8.encode('TS-BYTES'));
+      } else {
+        req.response.statusCode = HttpStatus.notFound;
+      }
+      await req.response.close();
+    });
+
+    final proxy = LocalHlsPrefetchProxy(prefetchAhead: 0);
+    addTearDown(proxy.dispose);
+
+    final localUri = await proxy.start(
+      manifestUri: Uri.parse('http://127.0.0.1:${upstream.port}/media.m3u8'),
+    );
+    expect(localUri, isNotNull);
+
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+
+    final (plStatus, playlist) = await _getText(client, localUri!);
+    expect(plStatus, HttpStatus.ok);
+    expect(playlist, contains('/seg/0/0.ts'));
+
+    final req = await client.getUrl(
+      Uri.parse('http://127.0.0.1:${proxy.port}/seg/0/0.ts'),
+    );
+    final res = await req.close();
+    final body = await utf8.decoder.bind(res).join();
+    expect(res.statusCode, HttpStatus.ok);
+    expect(res.headers.value(HttpHeaders.contentTypeHeader), 'video/mp2t');
+    expect(res.headers.value(HttpHeaders.acceptRangesHeader), 'none');
+    expect(body, 'TS-BYTES');
   });
 }

@@ -202,12 +202,17 @@ class LocalHlsPrefetchProxy {
         return;
       }
 
-      if (path == '/seg') {
-        final variantIdx =
-            int.tryParse(request.uri.queryParameters['v'] ?? '') ?? 0;
-        final segIdx = int.tryParse(request.uri.queryParameters['i'] ?? '');
-        final segments = _variantSegments[variantIdx];
-        if (segIdx == null ||
+      final segPathMatch = RegExp(r'^/seg/(\d+)/(\d+)\.ts$').firstMatch(path);
+      if (segPathMatch != null || path == '/seg') {
+        final variantIdx = segPathMatch != null
+            ? int.tryParse(segPathMatch.group(1)!)
+            : (int.tryParse(request.uri.queryParameters['v'] ?? '') ?? 0);
+        final segIdx = segPathMatch != null
+            ? int.tryParse(segPathMatch.group(2)!)
+            : int.tryParse(request.uri.queryParameters['i'] ?? '');
+        final segments = variantIdx != null ? _variantSegments[variantIdx] : null;
+        if (variantIdx == null ||
+            segIdx == null ||
             segments == null ||
             segIdx < 0 ||
             segIdx >= segments.length) {
@@ -342,6 +347,10 @@ class LocalHlsPrefetchProxy {
     request.response.headers.set(
       HttpHeaders.contentTypeHeader,
       'video/mp2t',
+    );
+    request.response.headers.set(
+      HttpHeaders.acceptRangesHeader,
+      'none',
     );
     request.response.headers.contentLength = bytes.length;
     request.response.add(bytes);
@@ -516,9 +525,10 @@ class LocalHlsPrefetchProxy {
         continue;
       }
       if (line.startsWith('#')) {
-        if ((line.startsWith('#EXT-X-MEDIA:') ||
-                line.startsWith('#EXT-X-I-FRAME-STREAM-INF:')) &&
-            uriAttrPattern.hasMatch(line)) {
+        if (line.startsWith('#EXT-X-I-FRAME-STREAM-INF:')) {
+          continue;
+        }
+        if (line.startsWith('#EXT-X-MEDIA:') && uriAttrPattern.hasMatch(line)) {
           final rewritten = line.replaceAllMapped(uriAttrPattern, (m) {
             final abs = baseUri.resolve(m.group(1)!).toString();
             final proxied =
@@ -586,7 +596,7 @@ class LocalHlsPrefetchProxy {
       final segmentUri = baseUri.resolve(line);
       final idx = segments.length;
       segments.add(segmentUri);
-      out.writeln('$proxyBase/seg?v=$variantIdx&i=$idx');
+      out.writeln('$proxyBase/seg/$variantIdx/$idx.ts');
     }
 
     _variantSegments[variantIdx] = segments;
