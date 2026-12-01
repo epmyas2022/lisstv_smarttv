@@ -1,8 +1,16 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lisstv_smarttv/features/player/data/local_hls_prefetch_proxy.dart';
+
+Future<(int statusCode, String body)> _getText(HttpClient client, Uri uri) async {
+  final req = await client.getUrl(uri);
+  final res = await req.close();
+  final body = await utf8.decoder.bind(res).join();
+  return (res.statusCode, body);
+}
 
 void main() {
   test('pickBestVariantUri selects highest resolution and bandwidth', () {
@@ -27,7 +35,7 @@ void main() {
     );
   });
 
-  test('LocalHlsPrefetchProxy resolves max quality, rewrites segments, and prefetches ahead', () async {
+  test('rewrites master playlist with all variants sorted highest quality first and prefetches ahead', () async {
     final hitCounts = <String, int>{};
     final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => upstream.close(force: true));
@@ -59,7 +67,16 @@ void main() {
 /seg3.ts
 #EXT-X-ENDLIST
 ''');
-      } else if (path.startsWith('/seg')) {
+      } else if (path == '/720p.m3u8') {
+        req.response.write('''
+#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:4
+#EXTINF:4.0,
+/low0.ts
+#EXT-X-ENDLIST
+''');
+      } else if (path.startsWith('/seg') || path.startsWith('/low')) {
         req.response.add(utf8.encode('DATA:$path'));
       } else {
         req.response.statusCode = HttpStatus.notFound;
@@ -67,47 +84,279 @@ void main() {
       await req.response.close();
     });
 
-    final proxy = LocalHlsPrefetchProxy(prefetchAhead: 3);
+    final proxy = LocalHlsPrefetchProxy(
+      prefetchAhead: 2,
+      retryBaseDelay: const Duration(milliseconds: 10),
+    );
     addTearDown(proxy.dispose);
 
     final localUri = await proxy.start(
       manifestUri: Uri.parse('http://127.0.0.1:${upstream.port}/master.m3u8'),
     );
     expect(localUri, isNotNull);
+    expect(localUri!.path, '/master.m3u8');
 
     final client = HttpClient();
     addTearDown(() => client.close(force: true));
 
-    // Fetch rewritten playlist
-    final plReq = await client.getUrl(localUri!);
-    final plRes = await plReq.close();
-    final playlist = await utf8.decoder.bind(plRes).join();
-    expect(playlist, contains('/seg?i=0'));
-    expect(playlist, contains('/seg?i=3'));
+    final (masterStatus, masterBody) = await _getText(client, localUri);
+    expect(masterStatus, HttpStatus.ok);
+    final v0Pos = masterBody.indexOf('/variant?v=0');
+    final v1Pos = masterBody.indexOf('/variant?v=1');
+    expect(v0Pos, greaterThan(0));
+    expect(v1Pos, greaterThan(v0Pos));
+    expect(masterBody.indexOf('RESOLUTION=1920x1080'), lessThan(v0Pos));
+    expect(masterBody.indexOf('RESOLUTION=1280x720'), greaterThan(v0Pos));
+
+    // Fetch highest quality variant playlist (v=0 -> /1080p.m3u8)
+    final (plStatus, playlist) = await _getText(
+      client,
+      Uri.parse('http://127.0.0.1:${proxy.port}/variant?v=0'),
+    );
+    expect(plStatus, HttpStatus.ok);
+    expect(playlist, contains('/seg?v=0&i=0'));
+    expect(playlist, contains('/seg?v=0&i=3'));
     expect(hitCounts['/1080p.m3u8'], 1);
     expect(hitCounts['/720p.m3u8'], isNull);
 
-    // Fetch seg 0 -> should trigger prefetch of seg 1, 2, 3
-    final s0Req = await client.getUrl(
-      Uri.parse('http://127.0.0.1:${proxy.port}/seg?i=0'),
+    // Fetch seg 0 -> should trigger prefetch of seg 1 and 2 (prefetchAhead: 2)
+    final (s0Status, s0Body) = await _getText(
+      client,
+      Uri.parse('http://127.0.0.1:${proxy.port}/seg?v=0&i=0'),
     );
-    final s0Res = await s0Req.close();
-    final s0Body = await utf8.decoder.bind(s0Res).join();
+    expect(s0Status, HttpStatus.ok);
     expect(s0Body, 'DATA:/seg0.ts');
 
-    // Allow background prefetches to complete
     await Future<void>.delayed(const Duration(milliseconds: 80));
     expect(hitCounts['/seg1.ts'], 1);
     expect(hitCounts['/seg2.ts'], 1);
-    expect(hitCounts['/seg3.ts'], 1);
+    expect(hitCounts['/seg3.ts'], isNull);
 
-    // Requesting seg 1 should serve from cache (upstream hit count stays 1)
-    final s1Req = await client.getUrl(
-      Uri.parse('http://127.0.0.1:${proxy.port}/seg?i=1'),
+    // Requesting seg 1 serves from cache (upstream hit count stays 1)
+    final (s1Status, s1Body) = await _getText(
+      client,
+      Uri.parse('http://127.0.0.1:${proxy.port}/seg?v=0&i=1'),
     );
-    final s1Res = await s1Req.close();
-    final s1Body = await utf8.decoder.bind(s1Res).join();
+    expect(s1Status, HttpStatus.ok);
     expect(s1Body, 'DATA:/seg1.ts');
     expect(hitCounts['/seg1.ts'], 1);
+
+    // ExoPlayer can still switch down to variant 1 (720p)
+    final (lowPlStatus, lowPl) = await _getText(
+      client,
+      Uri.parse('http://127.0.0.1:${proxy.port}/variant?v=1'),
+    );
+    expect(lowPlStatus, HttpStatus.ok);
+    expect(lowPl, contains('/seg?v=1&i=0'));
+    final (lowSegStatus, lowSegBody) = await _getText(
+      client,
+      Uri.parse('http://127.0.0.1:${proxy.port}/seg?v=1&i=0'),
+    );
+    expect(lowSegStatus, HttpStatus.ok);
+    expect(lowSegBody, 'DATA:/low0.ts');
+  });
+
+  test('retries transient 503 segment errors up to maxFetchAttempts and succeeds', () async {
+    final hitCounts = <String, int>{};
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => upstream.close(force: true));
+
+    upstream.listen((req) async {
+      final path = req.uri.path;
+      final count = (hitCounts[path] ?? 0) + 1;
+      hitCounts[path] = count;
+
+      if (path == '/media.m3u8') {
+        req.response.write('''
+#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:4
+#EXTINF:4.0,
+/seg0.ts
+#EXT-X-ENDLIST
+''');
+      } else if (path == '/seg0.ts') {
+        if (count <= 2) {
+          req.response.statusCode = HttpStatus.serviceUnavailable;
+        } else {
+          req.response.add(utf8.encode('OK-SEG0'));
+        }
+      }
+      await req.response.close();
+    });
+
+    final proxy = LocalHlsPrefetchProxy(
+      prefetchAhead: 0,
+      maxFetchAttempts: 4,
+      retryBaseDelay: const Duration(milliseconds: 10),
+    );
+    addTearDown(proxy.dispose);
+
+    final localUri = await proxy.start(
+      manifestUri: Uri.parse('http://127.0.0.1:${upstream.port}/media.m3u8'),
+    );
+    expect(localUri, isNotNull);
+    expect(localUri!.path, '/playlist.m3u8');
+
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+
+    final (status, body) = await _getText(
+      client,
+      Uri.parse('http://127.0.0.1:${proxy.port}/seg?v=0&i=0'),
+    );
+    expect(status, HttpStatus.ok);
+    expect(body, 'OK-SEG0');
+    expect(hitCounts['/seg0.ts'], 3);
+  });
+
+  test('fails fast on 404 segment without retrying', () async {
+    final hitCounts = <String, int>{};
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => upstream.close(force: true));
+
+    upstream.listen((req) async {
+      final path = req.uri.path;
+      hitCounts[path] = (hitCounts[path] ?? 0) + 1;
+      if (path == '/media.m3u8') {
+        req.response.write('''
+#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:4
+#EXTINF:4.0,
+/missing.ts
+#EXT-X-ENDLIST
+''');
+      } else {
+        req.response.statusCode = HttpStatus.notFound;
+      }
+      await req.response.close();
+    });
+
+    final proxy = LocalHlsPrefetchProxy(
+      prefetchAhead: 0,
+      maxFetchAttempts: 4,
+      retryBaseDelay: const Duration(milliseconds: 10),
+    );
+    addTearDown(proxy.dispose);
+
+    final localUri = await proxy.start(
+      manifestUri: Uri.parse('http://127.0.0.1:${upstream.port}/media.m3u8'),
+    );
+    expect(localUri, isNotNull);
+
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+
+    final (status, _) = await _getText(
+      client,
+      Uri.parse('http://127.0.0.1:${proxy.port}/seg?v=0&i=0'),
+    );
+    expect(status, HttpStatus.badGateway);
+    expect(hitCounts['/missing.ts'], 1);
+  });
+
+  test('returns null for master playlist with separate URI audio track', () async {
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => upstream.close(force: true));
+
+    upstream.listen((req) async {
+      req.response.write('''
+#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="ES",URI="audio.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1920x1080,AUDIO="aud"
+video.m3u8
+''');
+      await req.response.close();
+    });
+
+    final proxy = LocalHlsPrefetchProxy();
+    addTearDown(proxy.dispose);
+
+    final localUri = await proxy.start(
+      manifestUri: Uri.parse('http://127.0.0.1:${upstream.port}/master.m3u8'),
+    );
+    expect(localUri, isNull);
+  });
+
+  test('aborts stale in-flight prefetches when seeking far ahead', () async {
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => upstream.close(force: true));
+
+    final slowCompleters = <Completer<void>>[];
+    upstream.listen((req) async {
+      final path = req.uri.path;
+      if (path == '/media.m3u8') {
+        final buf = StringBuffer('#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n');
+        for (var i = 0; i <= 12; i++) {
+          buf.writeln('#EXTINF:4.0,');
+          buf.writeln('/seg$i.ts');
+        }
+        buf.writeln('#EXT-X-ENDLIST');
+        req.response.write(buf.toString());
+        await req.response.close();
+      } else if (path == '/seg1.ts' || path == '/seg2.ts') {
+        final c = Completer<void>();
+        slowCompleters.add(c);
+        await Future.any([
+          c.future,
+          Future<void>.delayed(const Duration(seconds: 5)),
+        ]);
+        try {
+          req.response.add(utf8.encode('SLOW:$path'));
+          await req.response.close();
+        } catch (_) {}
+      } else if (path.startsWith('/seg')) {
+        req.response.add(utf8.encode('DATA:$path'));
+        await req.response.close();
+      } else {
+        req.response.statusCode = HttpStatus.notFound;
+        await req.response.close();
+      }
+    });
+    addTearDown(() {
+      for (final c in slowCompleters) {
+        if (!c.isCompleted) c.complete();
+      }
+    });
+
+    final proxy = LocalHlsPrefetchProxy(
+      prefetchAhead: 2,
+      retryBaseDelay: const Duration(milliseconds: 10),
+    );
+    addTearDown(proxy.dispose);
+
+    final localUri = await proxy.start(
+      manifestUri: Uri.parse('http://127.0.0.1:${upstream.port}/media.m3u8'),
+    );
+    expect(localUri, isNotNull);
+
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+
+    // Fetch seg 0 -> kicks off slow prefetches for seg 1 and 2
+    final (s0Status, s0Body) = await _getText(
+      client,
+      Uri.parse('http://127.0.0.1:${proxy.port}/seg?v=0&i=0'),
+    );
+    expect(s0Status, HttpStatus.ok);
+    expect(s0Body, 'DATA:/seg0.ts');
+
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    expect(proxy.inFlightPrefetchCount, greaterThan(0));
+
+    // Jump far ahead to seg 10 -> stale prefetches (1, 2) must be aborted quickly
+    final sw = Stopwatch()..start();
+    final (s10Status, s10Body) = await _getText(
+      client,
+      Uri.parse('http://127.0.0.1:${proxy.port}/seg?v=0&i=10'),
+    );
+    sw.stop();
+
+    expect(s10Status, HttpStatus.ok);
+    expect(s10Body, 'DATA:/seg10.ts');
+    expect(sw.elapsedMilliseconds, lessThan(1000));
+    expect(proxy.hasInFlightPrefetch(0, 1), isFalse);
+    expect(proxy.hasInFlightPrefetch(0, 2), isFalse);
   });
 }

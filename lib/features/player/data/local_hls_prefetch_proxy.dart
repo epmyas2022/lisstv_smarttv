@@ -7,24 +7,38 @@ import 'dart:typed_data';
 class LocalHlsPrefetchProxy {
   LocalHlsPrefetchProxy({
     this.preferMaxQuality = true,
-    this.prefetchAhead = 3,
+    this.prefetchAhead = 2,
     this.maxCachedSegments = 10,
+    this.maxFetchAttempts = 4,
+    this.retryBaseDelay = const Duration(milliseconds: 250),
   });
 
   final bool preferMaxQuality;
   final int prefetchAhead;
   final int maxCachedSegments;
+  final int maxFetchAttempts;
+  final Duration retryBaseDelay;
 
   HttpServer? _server;
   HttpClient? _httpClient;
   Map<String, String> _headers = const {};
-  String _rewrittenMediaPlaylist = '';
-  final List<Uri> _segments = [];
-  final LinkedHashMap<int, Uint8List> _cache = LinkedHashMap<int, Uint8List>();
-  final Map<int, Future<Uint8List?>> _inFlight = {};
+  String _proxyBaseUrl = '';
+  String _rewrittenMasterPlaylist = '';
+  final List<Uri> _variantUris = [];
+  final Map<int, String> _variantPlaylists = {};
+  final Map<int, List<Uri>> _variantSegments = {};
+  final Map<int, Future<String?>> _variantLoadsInFlight = {};
+  final LinkedHashMap<_SegmentKey, Uint8List> _cache =
+      LinkedHashMap<_SegmentKey, Uint8List>();
+  final Map<_SegmentKey, _InFlightPrefetch> _inFlight = {};
   bool _disposed = false;
 
   int get port => _server?.port ?? 0;
+
+  int get inFlightPrefetchCount => _inFlight.length;
+
+  bool hasInFlightPrefetch(int variantIdx, int segmentIdx) =>
+      _inFlight.containsKey(_SegmentKey(variantIdx, segmentIdx));
 
   Future<Uri?> start({
     required Uri manifestUri,
@@ -35,14 +49,31 @@ class LocalHlsPrefetchProxy {
     _headers = Map<String, String>.from(headers);
     _httpClient = HttpClient()
       ..maxConnectionsPerHost = 6
-      ..connectionTimeout = const Duration(seconds: 12)
+      ..connectionTimeout = const Duration(seconds: 10)
       ..idleTimeout = const Duration(seconds: 15);
 
     try {
-      final resolved = await _resolveToMediaPlaylist(manifestUri);
-      if (resolved == null || _disposed) {
+      final bytes = await _fetchBytes(manifestUri, maxAttempts: maxFetchAttempts);
+      if (bytes == null || _disposed) {
         await dispose();
         return null;
+      }
+
+      final body = utf8.decode(bytes, allowMalformed: true);
+      if (!body.contains('#EXTM3U')) {
+        await dispose();
+        return null;
+      }
+
+      final isMaster = body.contains('#EXT-X-STREAM-INF');
+      if (isMaster) {
+        // If the master playlist declares separate audio tracks (#EXT-X-MEDIA:TYPE=AUDIO with URI),
+        // let ExoPlayer play directly so we never lose audio.
+        if (RegExp(r'#EXT-X-MEDIA:.*TYPE=AUDIO.*URI="', caseSensitive: false)
+            .hasMatch(body)) {
+          await dispose();
+          return null;
+        }
       }
 
       _server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -51,24 +82,38 @@ class LocalHlsPrefetchProxy {
         return null;
       }
 
-      final baseUrl = 'http://127.0.0.1:${_server!.port}';
-      _rewrittenMediaPlaylist = _rewriteMediaPlaylist(
-        resolved.body,
-        resolved.uri,
-        baseUrl,
-      );
+      _proxyBaseUrl = 'http://127.0.0.1:${_server!.port}';
 
-      if (_segments.isEmpty) {
+      if (isMaster) {
+        _rewrittenMasterPlaylist = _rewriteMasterPlaylist(
+          body,
+          manifestUri,
+          _proxyBaseUrl,
+        );
+        if (_variantUris.isEmpty) {
+          await dispose();
+          return null;
+        }
+        _server!.listen(_handleRequest, onError: (_) {});
+        return Uri.parse('$_proxyBaseUrl/master.m3u8');
+      }
+
+      // Direct media playlist (single variant v = 0)
+      _variantUris.add(manifestUri);
+      final rewritten = _rewriteMediaPlaylist(
+        body,
+        manifestUri,
+        _proxyBaseUrl,
+        variantIdx: 0,
+      );
+      if ((_variantSegments[0] ?? const []).isEmpty) {
         await dispose();
         return null;
       }
-
+      _variantPlaylists[0] = rewritten;
       _server!.listen(_handleRequest, onError: (_) {});
-
-      // Pre-warm the first few segments immediately so playback starts fast.
-      _prefetchUpcoming(-1);
-
-      return Uri.parse('$baseUrl/playlist.m3u8');
+      _prefetchUpcoming(0, -1);
+      return Uri.parse('$_proxyBaseUrl/playlist.m3u8');
     } catch (_) {
       await dispose();
       return null;
@@ -77,14 +122,22 @@ class LocalHlsPrefetchProxy {
 
   Future<void> dispose() async {
     _disposed = true;
+    for (final entry in _inFlight.values.toList()) {
+      entry.token.abort();
+    }
+    _inFlight.clear();
+    _cache.clear();
+    _variantUris.clear();
+    _variantPlaylists.clear();
+    _variantSegments.clear();
+    _variantLoadsInFlight.clear();
+    _rewrittenMasterPlaylist = '';
+    _proxyBaseUrl = '';
+
     final server = _server;
     _server = null;
     final client = _httpClient;
     _httpClient = null;
-    _cache.clear();
-    _inFlight.clear();
-    _segments.clear();
-    _rewrittenMediaPlaylist = '';
     try {
       await server?.close(force: true);
     } catch (_) {}
@@ -102,29 +155,68 @@ class LocalHlsPrefetchProxy {
 
     try {
       final path = request.uri.path;
+      if (path == '/master.m3u8') {
+        if (_rewrittenMasterPlaylist.isEmpty) {
+          request.response.statusCode = HttpStatus.notFound;
+          await request.response.close();
+          return;
+        }
+        _writePlaylistResponse(request, _rewrittenMasterPlaylist);
+        await request.response.close();
+        return;
+      }
+
       if (path == '/playlist.m3u8') {
-        request.response.statusCode = HttpStatus.ok;
-        request.response.headers.set(
-          HttpHeaders.contentTypeHeader,
-          'application/vnd.apple.mpegurl; charset=utf-8',
-        );
-        request.response.headers.set(
-          HttpHeaders.cacheControlHeader,
-          'no-store',
-        );
-        request.response.write(_rewrittenMediaPlaylist);
+        final playlist = _variantPlaylists[0];
+        if (playlist == null || playlist.isEmpty) {
+          request.response.statusCode = HttpStatus.notFound;
+          await request.response.close();
+          return;
+        }
+        _writePlaylistResponse(request, playlist);
+        await request.response.close();
+        return;
+      }
+
+      if (path == '/variant') {
+        final variantIdx = int.tryParse(request.uri.queryParameters['v'] ?? '');
+        if (variantIdx == null ||
+            variantIdx < 0 ||
+            variantIdx >= _variantUris.length) {
+          request.response.statusCode = HttpStatus.notFound;
+          await request.response.close();
+          return;
+        }
+        final playlist = await _ensureVariantLoaded(variantIdx);
+        if (_disposed) {
+          request.response.statusCode = HttpStatus.serviceUnavailable;
+          await request.response.close();
+          return;
+        }
+        if (playlist == null) {
+          request.response.statusCode = HttpStatus.badGateway;
+          await request.response.close();
+          return;
+        }
+        _writePlaylistResponse(request, playlist);
         await request.response.close();
         return;
       }
 
       if (path == '/seg') {
-        final idx = int.tryParse(request.uri.queryParameters['i'] ?? '');
-        if (idx == null || idx < 0 || idx >= _segments.length) {
+        final variantIdx =
+            int.tryParse(request.uri.queryParameters['v'] ?? '') ?? 0;
+        final segIdx = int.tryParse(request.uri.queryParameters['i'] ?? '');
+        final segments = _variantSegments[variantIdx];
+        if (segIdx == null ||
+            segments == null ||
+            segIdx < 0 ||
+            segIdx >= segments.length) {
           request.response.statusCode = HttpStatus.notFound;
           await request.response.close();
           return;
         }
-        await _serveSegment(request, idx);
+        await _serveSegment(request, variantIdx, segIdx, segments[segIdx]);
         return;
       }
 
@@ -136,7 +228,7 @@ class LocalHlsPrefetchProxy {
           await request.response.close();
           return;
         }
-        final bytes = await _fetchBytes(target);
+        final bytes = await _fetchBytes(target, maxAttempts: maxFetchAttempts);
         if (bytes == null) {
           request.response.statusCode = HttpStatus.badGateway;
           await request.response.close();
@@ -159,19 +251,69 @@ class LocalHlsPrefetchProxy {
     }
   }
 
-  Future<void> _serveSegment(HttpRequest request, int idx) async {
-    _evictBehind(idx - 1);
-    _prefetchUpcoming(idx);
+  void _writePlaylistResponse(HttpRequest request, String body) {
+    request.response.statusCode = HttpStatus.ok;
+    request.response.headers.set(
+      HttpHeaders.contentTypeHeader,
+      'application/vnd.apple.mpegurl; charset=utf-8',
+    );
+    request.response.headers.set(
+      HttpHeaders.cacheControlHeader,
+      'no-store',
+    );
+    request.response.write(body);
+  }
 
-    Uint8List? bytes = _cache.remove(idx);
+  Future<String?> _ensureVariantLoaded(int variantIdx) {
+    final cached = _variantPlaylists[variantIdx];
+    if (cached != null) return Future.value(cached);
+
+    final existing = _variantLoadsInFlight[variantIdx];
+    if (existing != null) return existing;
+
+    final future = () async {
+      final uri = _variantUris[variantIdx];
+      final bytes = await _fetchBytes(uri, maxAttempts: maxFetchAttempts);
+      if (bytes == null || _disposed) return null;
+      final body = utf8.decode(bytes, allowMalformed: true);
+      if (!body.contains('#EXTM3U')) return null;
+
+      final rewritten = _rewriteMediaPlaylist(
+        body,
+        uri,
+        _proxyBaseUrl,
+        variantIdx: variantIdx,
+      );
+      if ((_variantSegments[variantIdx] ?? const []).isEmpty) return null;
+      _variantPlaylists[variantIdx] = rewritten;
+      return rewritten;
+    }();
+
+    _variantLoadsInFlight[variantIdx] = future;
+    future.whenComplete(() => _variantLoadsInFlight.remove(variantIdx));
+    return future;
+  }
+
+  Future<void> _serveSegment(
+    HttpRequest request,
+    int variantIdx,
+    int segIdx,
+    Uri segmentUri,
+  ) async {
+    _abortStalePrefetches(variantIdx, segIdx);
+    _evictOutsideWindow(variantIdx, segIdx - 1);
+    _prefetchUpcoming(variantIdx, segIdx);
+
+    final key = _SegmentKey(variantIdx, segIdx);
+    Uint8List? bytes = _cache.remove(key);
     if (bytes == null) {
-      final pending = _inFlight[idx];
+      final pending = _inFlight[key];
       if (pending != null) {
-        bytes = await pending;
-        _cache.remove(idx);
+        bytes = await pending.future;
+        _cache.remove(key);
       }
     }
-    bytes ??= await _fetchBytes(_segments[idx]);
+    bytes ??= await _fetchBytes(segmentUri, maxAttempts: maxFetchAttempts);
 
     if (_disposed) {
       request.response.statusCode = HttpStatus.serviceUnavailable;
@@ -195,29 +337,58 @@ class LocalHlsPrefetchProxy {
     await request.response.close();
   }
 
-  void _prefetchUpcoming(int currentIdx) {
-    if (_disposed) return;
+  void _abortStalePrefetches(int variantIdx, int activeSegIdx) {
+    if (_inFlight.isEmpty) return;
+    final minKeep = activeSegIdx;
+    final maxKeep = activeSegIdx + prefetchAhead;
+    final staleKeys = _inFlight.keys.where((k) {
+      if (k.variantIdx != variantIdx) return true;
+      return k.segmentIdx < minKeep || k.segmentIdx > maxKeep;
+    }).toList();
+
+    for (final k in staleKeys) {
+      final entry = _inFlight.remove(k);
+      entry?.token.abort();
+    }
+  }
+
+  void _prefetchUpcoming(int variantIdx, int currentIdx) {
+    if (_disposed || prefetchAhead <= 0) return;
+    final segments = _variantSegments[variantIdx];
+    if (segments == null) return;
+
     for (var step = 1; step <= prefetchAhead; step++) {
       final targetIdx = currentIdx + step;
-      if (targetIdx < 0 || targetIdx >= _segments.length) break;
-      if (_cache.containsKey(targetIdx) || _inFlight.containsKey(targetIdx)) {
+      if (targetIdx < 0 || targetIdx >= segments.length) break;
+      final key = _SegmentKey(variantIdx, targetIdx);
+      if (_cache.containsKey(key) || _inFlight.containsKey(key)) {
         continue;
       }
-      final future = _fetchBytes(_segments[targetIdx]).then((data) {
-        _inFlight.remove(targetIdx);
-        if (!_disposed && data != null) {
-          _cache[targetIdx] = data;
+      final token = _PrefetchToken();
+      final future = _fetchBytes(
+        segments[targetIdx],
+        maxAttempts: maxFetchAttempts > 2 ? 2 : maxFetchAttempts,
+        token: token,
+      ).then((data) {
+        final current = _inFlight[key];
+        if (identical(current?.token, token)) {
+          _inFlight.remove(key);
+        }
+        if (!_disposed && !token.isAborted && data != null) {
+          _cache[key] = data;
           _pruneCache();
         }
         return data;
       });
-      _inFlight[targetIdx] = future;
+      _inFlight[key] = _InFlightPrefetch(future: future, token: token);
     }
   }
 
-  void _evictBehind(int minKeepIdx) {
-    if (minKeepIdx <= 0 || _cache.isEmpty) return;
-    final toRemove = _cache.keys.where((k) => k < minKeepIdx).toList();
+  void _evictOutsideWindow(int variantIdx, int minKeepIdx) {
+    if (_cache.isEmpty) return;
+    final toRemove = _cache.keys
+        .where((k) => k.variantIdx != variantIdx || k.segmentIdx < minKeepIdx)
+        .toList();
     for (final k in toRemove) {
       _cache.remove(k);
     }
@@ -229,45 +400,32 @@ class LocalHlsPrefetchProxy {
     }
   }
 
-  Future<_FetchedPlaylist?> _resolveToMediaPlaylist(
-    Uri uri, {
-    int depth = 0,
-  }) async {
-    if (depth > 3 || _disposed) return null;
-    final bytes = await _fetchBytes(uri);
-    if (bytes == null || _disposed) return null;
-    final body = utf8.decode(bytes, allowMalformed: true);
-    if (!body.contains('#EXTM3U')) return null;
-
-    if (!body.contains('#EXT-X-STREAM-INF')) {
-      return _FetchedPlaylist(uri: uri, body: body);
-    }
-
-    // If the master playlist declares separate audio tracks (#EXT-X-MEDIA:TYPE=AUDIO with URI),
-    // skip collapsing to a single variant so we never lose audio.
-    if (RegExp(r'#EXT-X-MEDIA:.*TYPE=AUDIO.*URI="', caseSensitive: false)
-        .hasMatch(body)) {
-      return null;
-    }
-
-    final bestVariant = pickBestVariantUri(
-      body,
-      uri,
-      preferMaxQuality: preferMaxQuality,
-    );
-    if (bestVariant == null) return null;
-    return _resolveToMediaPlaylist(bestVariant, depth: depth + 1);
-  }
-
   static Uri? pickBestVariantUri(
     String masterPlaylist,
     Uri baseUri, {
     bool preferMaxQuality = true,
   }) {
+    final variants = _parseMasterVariants(masterPlaylist, baseUri);
+    if (variants.isEmpty) return null;
+    if (!preferMaxQuality) return variants.first.uri;
+    variants.sort(_compareVariantsDesc);
+    return variants.first.uri;
+  }
+
+  static int _compareVariantsDesc(_MasterVariant a, _MasterVariant b) {
+    final h = b.height.compareTo(a.height);
+    if (h != 0) return h;
+    final bw = b.bandwidth.compareTo(a.bandwidth);
+    if (bw != 0) return bw;
+    return a.originalIndex.compareTo(b.originalIndex);
+  }
+
+  static List<_MasterVariant> _parseMasterVariants(
+    String masterPlaylist,
+    Uri baseUri,
+  ) {
     final lines = const LineSplitter().convert(masterPlaylist);
-    Uri? selectedUri;
-    var bestHeight = -1;
-    var bestBandwidth = -1;
+    final variants = <_MasterVariant>[];
 
     for (var i = 0; i < lines.length; i++) {
       final line = lines[i].trim();
@@ -290,25 +448,77 @@ class LocalHlsPrefetchProxy {
       final height = int.tryParse(resMatch?.group(2) ?? '') ?? 0;
       final bandwidth = int.tryParse(bwMatch?.group(1) ?? '') ?? 0;
 
-      if (!preferMaxQuality) {
-        return resolved;
-      }
+      variants.add(
+        _MasterVariant(
+          infLine: line,
+          uri: resolved,
+          height: height,
+          bandwidth: bandwidth,
+          originalIndex: variants.length,
+        ),
+      );
+    }
 
-      final isBetter = selectedUri == null ||
-          height > bestHeight ||
-          (height == bestHeight && bandwidth > bestBandwidth);
-      if (isBetter) {
-        selectedUri = resolved;
-        bestHeight = height;
-        bestBandwidth = bandwidth;
+    return variants;
+  }
+
+  String _rewriteMasterPlaylist(
+    String body,
+    Uri baseUri,
+    String proxyBase,
+  ) {
+    _variantUris.clear();
+    final lines = const LineSplitter().convert(body);
+    final headerLines = <String>[];
+    final variants = _parseMasterVariants(body, baseUri);
+
+    if (preferMaxQuality) {
+      variants.sort(_compareVariantsDesc);
+    }
+
+    // Preserve global master tags (excluding variant entries which we emit sorted below)
+    var skipNextUri = false;
+    for (final rawLine in lines) {
+      final line = rawLine.trim();
+      if (line.isEmpty) continue;
+      if (line.startsWith('#EXT-X-STREAM-INF:')) {
+        skipNextUri = true;
+        continue;
+      }
+      if (skipNextUri && !line.startsWith('#')) {
+        skipNextUri = false;
+        continue;
+      }
+      if (line.startsWith('#')) {
+        headerLines.add(line);
       }
     }
 
-    return selectedUri;
+    final out = StringBuffer();
+    if (headerLines.isEmpty || headerLines.first != '#EXTM3U') {
+      out.writeln('#EXTM3U');
+    }
+    for (final h in headerLines) {
+      out.writeln(h);
+    }
+
+    for (var idx = 0; idx < variants.length; idx++) {
+      final variant = variants[idx];
+      _variantUris.add(variant.uri);
+      out.writeln(variant.infLine);
+      out.writeln('$proxyBase/variant?v=$idx');
+    }
+
+    return out.toString();
   }
 
-  String _rewriteMediaPlaylist(String body, Uri baseUri, String proxyBase) {
-    _segments.clear();
+  String _rewriteMediaPlaylist(
+    String body,
+    Uri baseUri,
+    String proxyBase, {
+    required int variantIdx,
+  }) {
+    final segments = <Uri>[];
     final lines = const LineSplitter().convert(body);
     final out = StringBuffer();
     final uriAttrPattern = RegExp(r'URI="([^"]+)"');
@@ -336,42 +546,155 @@ class LocalHlsPrefetchProxy {
       }
 
       final segmentUri = baseUri.resolve(line);
-      final idx = _segments.length;
-      _segments.add(segmentUri);
-      out.writeln('$proxyBase/seg?i=$idx');
+      final idx = segments.length;
+      segments.add(segmentUri);
+      out.writeln('$proxyBase/seg?v=$variantIdx&i=$idx');
     }
 
+    _variantSegments[variantIdx] = segments;
     return out.toString();
   }
 
-  Future<Uint8List?> _fetchBytes(Uri uri) async {
-    final client = _httpClient;
-    if (client == null || _disposed) return null;
-    try {
-      final req = await client.getUrl(uri);
-      _headers.forEach((key, value) {
-        req.headers.set(key, value);
-      });
-      final res = await req.close();
-      if (res.statusCode < 200 || res.statusCode >= 300) {
-        await res.drain<void>();
+  Future<Uint8List?> _fetchBytes(
+    Uri uri, {
+    int maxAttempts = 4,
+    _PrefetchToken? token,
+  }) async {
+    final attempts = maxAttempts < 1 ? 1 : maxAttempts;
+    for (var attempt = 1; attempt <= attempts; attempt++) {
+      final client = _httpClient;
+      if (client == null || _disposed || (token?.isAborted ?? false)) {
         return null;
       }
-      final builder = BytesBuilder(copy: false);
-      await for (final chunk in res) {
-        if (_disposed) return null;
-        builder.add(chunk);
+
+      HttpClientRequest? req;
+      try {
+        req = await client.getUrl(uri).timeout(const Duration(seconds: 10));
+        if (_disposed || (token?.isAborted ?? false)) {
+          req.abort();
+          return null;
+        }
+        token?.attach(req);
+
+        _headers.forEach((key, value) {
+          req!.headers.set(key, value);
+        });
+
+        final res = await req.close().timeout(const Duration(seconds: 15));
+        if (res.statusCode >= 200 && res.statusCode < 300) {
+          final builder = BytesBuilder(copy: false);
+          await for (final chunk in res.timeout(const Duration(seconds: 15))) {
+            if (_disposed || (token?.isAborted ?? false)) {
+              req.abort();
+              return null;
+            }
+            builder.add(chunk);
+          }
+          token?.detach(req);
+          return builder.takeBytes();
+        }
+
+        final status = res.statusCode;
+        try {
+          await res.drain<void>();
+        } catch (_) {}
+        token?.detach(req);
+
+        // Permanent missing-resource status codes: fail fast without retrying.
+        if (status == HttpStatus.notFound || status == HttpStatus.gone) {
+          return null;
+        }
+      } catch (_) {
+        try {
+          req?.abort();
+        } catch (_) {}
+        token?.detach(req);
       }
-      return builder.takeBytes();
-    } catch (_) {
-      return null;
+
+      if (_disposed || (token?.isAborted ?? false) || attempt >= attempts) {
+        return null;
+      }
+
+      final delayMs = retryBaseDelay.inMilliseconds * (1 << (attempt - 1));
+      await Future<void>.delayed(Duration(milliseconds: delayMs));
+    }
+    return null;
+  }
+}
+
+class _MasterVariant {
+  const _MasterVariant({
+    required this.infLine,
+    required this.uri,
+    required this.height,
+    required this.bandwidth,
+    required this.originalIndex,
+  });
+
+  final String infLine;
+  final Uri uri;
+  final int height;
+  final int bandwidth;
+  final int originalIndex;
+}
+
+class _SegmentKey {
+  const _SegmentKey(this.variantIdx, this.segmentIdx);
+
+  final int variantIdx;
+  final int segmentIdx;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is _SegmentKey &&
+          other.variantIdx == variantIdx &&
+          other.segmentIdx == segmentIdx;
+
+  @override
+  int get hashCode => Object.hash(variantIdx, segmentIdx);
+}
+
+class _PrefetchToken {
+  bool _aborted = false;
+  HttpClientRequest? _request;
+
+  bool get isAborted => _aborted;
+
+  void attach(HttpClientRequest request) {
+    if (_aborted) {
+      try {
+        request.abort();
+      } catch (_) {}
+      return;
+    }
+    _request = request;
+  }
+
+  void detach(HttpClientRequest? request) {
+    if (identical(_request, request)) {
+      _request = null;
+    }
+  }
+
+  void abort() {
+    _aborted = true;
+    final req = _request;
+    _request = null;
+    if (req != null) {
+      try {
+        req.abort();
+      } catch (_) {}
     }
   }
 }
 
-class _FetchedPlaylist {
-  const _FetchedPlaylist({required this.uri, required this.body});
+class _InFlightPrefetch {
+  const _InFlightPrefetch({
+    required this.future,
+    required this.token,
+  });
 
-  final Uri uri;
-  final String body;
+  final Future<Uint8List?> future;
+  final _PrefetchToken token;
 }
