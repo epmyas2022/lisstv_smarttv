@@ -205,11 +205,17 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     final isHls = formatOverride == VideoFormat.hls || _isHlsUrl(url);
     var playbackUri = Uri.parse(url);
     var effectiveHeaders = headers;
+    final effectiveProvider = resolvePlaybackProvider(
+      primary: _activeRequest?.provider,
+      fallback: widget.request.provider,
+      primaryContext: _activeRequest?.context,
+      fallbackContext: widget.request.context,
+    );
     final useLocalProxy = allowPrefetchProxy &&
         shouldUseLocalHlsProxy(
           url: url,
           source: _streamSource,
-          provider: _activeRequest?.provider ?? widget.request.provider,
+          provider: effectiveProvider,
         );
 
     if (isHls && useLocalProxy) {

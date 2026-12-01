@@ -14,6 +14,27 @@ final streamRepositoryProvider = Provider<StreamRepository>(
   (ref) => StreamApiRepository(ref.watch(apiClientProvider)),
 );
 
+String? resolvePlaybackProvider({
+  String? primary,
+  String? fallback,
+  Map<String, dynamic>? primaryContext,
+  Map<String, dynamic>? fallbackContext,
+}) {
+  final candidates = <Object?>[
+    primary,
+    fallback,
+    primaryContext?['provider'],
+    fallbackContext?['provider'],
+  ];
+  for (final candidate in candidates) {
+    if (candidate is String) {
+      final trimmed = candidate.trim();
+      if (trimmed.isNotEmpty) return trimmed;
+    }
+  }
+  return null;
+}
+
 bool shouldUseLocalHlsProxy({
   required String url,
   StreamSource? source,

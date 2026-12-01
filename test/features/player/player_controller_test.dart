@@ -177,5 +177,38 @@ void main() {
         isTrue,
       );
     });
+
+    test('resolvePlaybackProvider ignores empty provider and falls back to context provider', () {
+      expect(
+        resolvePlaybackProvider(
+          primary: '  ',
+          fallback: 'gnula',
+          primaryContext: const {'provider': 'megadede'},
+        ),
+        'gnula',
+      );
+      expect(
+        resolvePlaybackProvider(
+          primary: '',
+          fallback: '  ',
+          primaryContext: const {'provider': ' Gnula '},
+          fallbackContext: const {'provider': 'megadede'},
+        ),
+        'Gnula',
+      );
+      expect(
+        resolvePlaybackProvider(
+          primary: null,
+          fallback: null,
+          primaryContext: const {},
+          fallbackContext: const {'provider': 'gnula'},
+        ),
+        'gnula',
+      );
+      expect(
+        resolvePlaybackProvider(primary: ' ', fallback: ''),
+        isNull,
+      );
+    });
   });
 }
