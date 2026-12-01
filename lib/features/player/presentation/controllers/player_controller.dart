@@ -14,6 +14,27 @@ final streamRepositoryProvider = Provider<StreamRepository>(
   (ref) => StreamApiRepository(ref.watch(apiClientProvider)),
 );
 
+bool shouldUseLocalHlsProxy({
+  required String url,
+  StreamSource? source,
+  String? provider,
+}) {
+  if (source?.directSegments == true) return false;
+  if (provider?.trim().toLowerCase() == 'gnula') return false;
+  final uri = Uri.tryParse(url);
+  if (uri != null) {
+    final hasDirectSegmentsParam = uri.queryParameters.entries.any(
+      (entry) =>
+          entry.key.toLowerCase() == 'directsegments' &&
+          entry.value.toLowerCase() == 'true',
+    );
+    if (hasDirectSegmentsParam) return false;
+  } else if (url.toLowerCase().contains('directsegments=true')) {
+    return false;
+  }
+  return true;
+}
+
 class ResolvedPlaybackSession {
   const ResolvedPlaybackSession({
     required this.request,
