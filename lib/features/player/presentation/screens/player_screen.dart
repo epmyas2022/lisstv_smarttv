@@ -11,6 +11,7 @@ import 'package:lisstv_smarttv/features/player/data/local_hls_prefetch_proxy.dar
 import 'package:lisstv_smarttv/features/player/domain/entities/playback_request.dart';
 import 'package:lisstv_smarttv/features/player/domain/entities/stream_source.dart';
 import 'package:lisstv_smarttv/features/player/presentation/controllers/playback_progress_sync.dart';
+import 'package:lisstv_smarttv/features/player/presentation/controllers/playback_recovery_policy.dart';
 import 'package:lisstv_smarttv/features/player/presentation/controllers/player_controller.dart';
 import 'package:lisstv_smarttv/features/player/presentation/widgets/next_episode_banner.dart';
 import 'package:lisstv_smarttv/features/player/presentation/widgets/player_controls_overlay.dart';
@@ -39,12 +40,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     with WidgetsBindingObserver {
   static const _seekStepSeconds = 10;
   static const _controlsHideDuration = Duration(milliseconds: 2800);
+  static const _seekDebounceDuration = Duration(milliseconds: 250);
 
   VideoPlayerController? _videoController;
   LocalHlsPrefetchProxy? _hlsProxy;
   PlaybackProgressSync? _progressSync;
   PlaybackRequest? _activeRequest;
   StreamSource? _streamSource;
+  String? _activeUrl;
+  final PlaybackRecoveryPolicy _recoveryPolicy = PlaybackRecoveryPolicy();
   bool _usingFallback = false;
   bool _loading = true;
   bool _showControls = true;
@@ -55,8 +59,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   bool _didFocusNextBanner = false;
   String? _error;
   Timer? _hideTimer;
+  Timer? _seekDebounceTimer;
+  Duration? _pendingSeekTarget;
   final FocusNode _rootFocusNode = FocusNode(debugLabel: 'player_root');
   final FocusNode _playFocusNode = FocusNode(debugLabel: 'player_play_btn');
+  final FocusNode _retryFocusNode = FocusNode(debugLabel: 'player_retry_btn');
   final FocusNode _nextEpisodeFocusNode = FocusNode(
     debugLabel: 'player_next_episode_btn',
   );
@@ -73,11 +80,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _hideTimer?.cancel();
+    _seekDebounceTimer?.cancel();
     _videoController?.removeListener(_onVideoTick);
     _videoController?.dispose();
     unawaited(_hlsProxy?.dispose());
     _rootFocusNode.dispose();
     _playFocusNode.dispose();
+    _retryFocusNode.dispose();
     _nextEpisodeFocusNode.dispose();
     WakelockPlus.disable();
     super.dispose();
@@ -95,6 +104,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     PlaybackRequest request, {
     bool needsHydration = false,
   }) async {
+    _recoveryPolicy.reset(initialPositionSeconds: request.startTime);
     setState(() {
       _loading = true;
       _error = null;
@@ -111,6 +121,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       if (!mounted) return;
       _activeRequest = session.request;
       _streamSource = session.source;
+      if (session.request.startTime > _recoveryPolicy.lastKnownPositionSeconds) {
+        _recoveryPolicy.recordProgress(session.request.startTime);
+      }
       _progressSync = PlaybackProgressSync(
         item: session.request.toContinueWatchingItem(),
         continueRepo: ref.read(continueWatchingRepositoryProvider),
@@ -132,10 +145,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         );
       }
     } on AppFailure catch (failure) {
-      if (mounted) setState(() => _error = failure.message);
+      if (mounted) {
+        setState(() => _error = failure.message);
+        _focusRetryButton();
+      }
     } catch (_) {
       if (mounted) {
         setState(() => _error = 'Error al iniciar la reproducción.');
+        _focusRetryButton();
       }
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -152,6 +169,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   }
 
   Future<void> _releaseCurrentController() async {
+    _seekDebounceTimer?.cancel();
+    _pendingSeekTarget = null;
     final oldProxy = _hlsProxy;
     _hlsProxy = null;
     final old = _videoController;
@@ -181,6 +200,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     await _releaseCurrentController();
     if (!mounted) return;
 
+    _activeUrl = url;
     final isHls = formatOverride == VideoFormat.hls || _isHlsUrl(url);
     var playbackUri = Uri.parse(url);
     var effectiveHeaders = headers;
@@ -188,7 +208,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     if (isHls && allowPrefetchProxy) {
       final proxy = LocalHlsPrefetchProxy(
         preferMaxQuality: true,
-        prefetchAhead: 3,
+        prefetchAhead: 2,
         maxCachedSegments: 10,
       );
       final localUri = await proxy.start(
@@ -277,6 +297,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     if (!controller.value.isInitialized) return;
     final pos = controller.value.position.inMilliseconds / 1000.0;
     final dur = controller.value.duration.inMilliseconds / 1000.0;
+    _recoveryPolicy.recordProgress(pos);
     _progressSync?.onProgress(currentTime: pos, duration: dur);
     if (_showControls &&
         controller.value.isPlaying &&
@@ -287,14 +308,102 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   }
 
   Future<void> _handleRuntimeError() async {
-    final fallback = _streamSource?.resolvedFallbackUrl;
-    if (!_usingFallback && fallback != null) {
-      await _switchToFallback();
+    try {
+      while (mounted) {
+        final fallback = _streamSource?.resolvedFallbackUrl;
+        final hasDistinctFallback =
+            fallback != null && fallback != _streamSource?.primaryUrl;
+        final action = _recoveryPolicy.nextAction(
+          usingProxy: _hlsProxy != null,
+          hasDistinctFallback: hasDistinctFallback,
+          usingFallback: _usingFallback,
+        );
+        final resumeAt = _recoveryPolicy.lastKnownPositionSeconds;
+
+        switch (action) {
+          case PlaybackRecoveryAction.retryDirectWithoutProxy:
+            final url = _activeUrl ??
+                (_usingFallback
+                    ? _streamSource?.resolvedFallbackUrl
+                    : _streamSource?.primaryUrl);
+            if (url == null) continue;
+            if (mounted) setState(() => _loading = true);
+            try {
+              await _initVideo(
+                url,
+                _streamSource?.effectiveHeaders ?? const {},
+                startSeconds: resumeAt,
+                allowPrefetchProxy: false,
+              );
+              if (mounted) setState(() => _loading = false);
+              return;
+            } catch (_) {
+              continue;
+            }
+
+          case PlaybackRecoveryAction.reResolveSession:
+            final baseRequest =
+                (_activeRequest ?? widget.request).copyWith(startTime: resumeAt);
+            if (mounted) setState(() => _loading = true);
+            try {
+              final session =
+                  await ref.read(playbackSessionResolverProvider).resolve(
+                        baseRequest,
+                        needsHydration: false,
+                      );
+              if (!mounted) return;
+              _activeRequest = session.request;
+              _streamSource = session.source;
+              final url = _usingFallback
+                  ? (session.source.resolvedFallbackUrl ??
+                      session.source.primaryUrl)
+                  : (session.source.primaryUrl ??
+                      session.source.resolvedFallbackUrl);
+              if (url == null) continue;
+              await _initVideo(
+                url,
+                session.source.effectiveHeaders,
+                startSeconds: resumeAt,
+              );
+              if (mounted) setState(() => _loading = false);
+              return;
+            } catch (_) {
+              continue;
+            }
+
+          case PlaybackRecoveryAction.switchToFallback:
+            if (fallback == null || _usingFallback) continue;
+            if (mounted) {
+              setState(() {
+                _usingFallback = true;
+                _loading = true;
+              });
+            }
+            try {
+              await _initVideo(
+                fallback,
+                _streamSource?.effectiveHeaders ?? const {},
+                startSeconds: resumeAt,
+              );
+              if (mounted) setState(() => _loading = false);
+              return;
+            } catch (_) {
+              continue;
+            }
+
+          case PlaybackRecoveryAction.giveUp:
+            if (mounted) {
+              setState(() {
+                _loading = false;
+                _error = 'Se interrumpió la reproducción del video.';
+              });
+              _focusRetryButton();
+            }
+            return;
+        }
+      }
+    } finally {
       _handlingPlaybackError = false;
-      return;
-    }
-    if (mounted) {
-      setState(() => _error = 'Se interrumpió la reproducción del video.');
     }
   }
 
@@ -349,6 +458,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     });
   }
 
+  void _focusRetryButton() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _error == null) return;
+      if (_retryFocusNode.canRequestFocus) {
+        _retryFocusNode.requestFocus();
+      }
+    });
+  }
+
   void _hideControls() {
     if (!_showControls) return;
     setState(() => _showControls = false);
@@ -386,6 +504,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   }
 
   void _togglePlay() {
+    _commitPendingSeek();
     final controller = _videoController;
     if (controller == null) return;
     if (controller.value.isPlaying) {
@@ -403,15 +522,30 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     }
   }
 
+  void _commitPendingSeek() {
+    _seekDebounceTimer?.cancel();
+    final target = _pendingSeekTarget;
+    _pendingSeekTarget = null;
+    final controller = _videoController;
+    if (target == null || controller == null || !controller.value.isInitialized) {
+      return;
+    }
+    _recoveryPolicy.recordProgress(target.inMilliseconds / 1000.0);
+    unawaited(controller.seekTo(target));
+  }
+
   void _seekBy(int deltaSeconds) {
     final controller = _videoController;
     if (controller == null || !controller.value.isInitialized) return;
-    final target = controller.value.position + Duration(seconds: deltaSeconds);
+    final base = _pendingSeekTarget ?? controller.value.position;
+    final target = base + Duration(seconds: deltaSeconds);
     final clamped = target < Duration.zero
         ? Duration.zero
         : (target > controller.value.duration ? controller.value.duration : target);
-    controller.seekTo(clamped);
+    setState(() => _pendingSeekTarget = clamped);
     _revealControls();
+    _seekDebounceTimer?.cancel();
+    _seekDebounceTimer = Timer(_seekDebounceDuration, _commitPendingSeek);
   }
 
   void _toggleMute() {
@@ -438,7 +572,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         startSeconds: currentPos,
       );
     } catch (_) {
-      if (mounted) setState(() => _error = 'No se pudo cargar la fuente alternativa.');
+      if (mounted) {
+        setState(() => _error = 'No se pudo cargar la fuente alternativa.');
+        _focusRetryButton();
+      }
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -490,7 +627,20 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   }
 
   KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
-    if (_error != null) return KeyEventResult.ignored;
+    if (_error != null) {
+      if (event is KeyDownEvent && _rootFocusNode.hasPrimaryFocus) {
+        final key = event.logicalKey;
+        if (_isSelectKey(key) ||
+            key == LogicalKeyboardKey.arrowLeft ||
+            key == LogicalKeyboardKey.arrowRight ||
+            key == LogicalKeyboardKey.arrowUp ||
+            key == LogicalKeyboardKey.arrowDown) {
+          _focusRetryButton();
+          return KeyEventResult.handled;
+        }
+      }
+      return KeyEventResult.ignored;
+    }
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
@@ -566,6 +716,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     final initialized = controller?.value.isInitialized ?? false;
     final positionSec =
         initialized ? controller!.value.position.inMilliseconds / 1000.0 : 0.0;
+    final displayPositionSec = _pendingSeekTarget != null
+        ? _pendingSeekTarget!.inMilliseconds / 1000.0
+        : positionSec;
     final durationSec =
         initialized ? controller!.value.duration.inMilliseconds / 1000.0 : 0.0;
     final remainingSec = durationSec - positionSec;
@@ -615,10 +768,19 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
               if (_error != null)
                 PlayerErrorOverlay(
                   message: _error!,
-                  onRetry: () => _loadSession(
-                    _activeRequest ?? widget.request,
-                    needsHydration: widget.needsHydration,
-                  ),
+                  retryFocusNode: _retryFocusNode,
+                  onRetry: () {
+                    final base = _activeRequest ?? widget.request;
+                    final resumeAt =
+                        _recoveryPolicy.lastKnownPositionSeconds > 0
+                            ? _recoveryPolicy.lastKnownPositionSeconds
+                            : base.startTime;
+                    _loadSession(
+                      base.copyWith(startTime: resumeAt),
+                      needsHydration:
+                          _activeRequest == null && widget.needsHydration,
+                    );
+                  },
                   onBack: widget.onBack,
                 )
               else if (_loading || !initialized)
@@ -656,7 +818,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                     title: _activeRequest?.title ?? widget.request.title ?? '',
                     isPlaying: controller!.value.isPlaying,
                     isMuted: _muted,
-                    positionSeconds: positionSec,
+                    positionSeconds: displayPositionSec,
                     durationSeconds: durationSec,
                     onTogglePlay: _togglePlay,
                     onSeekBack: () => _seekBy(-_seekStepSeconds),
