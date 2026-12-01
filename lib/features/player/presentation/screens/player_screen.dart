@@ -196,6 +196,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     double startSeconds = 0,
     VideoFormat? formatOverride,
     bool allowPrefetchProxy = true,
+    bool allowFallbackSwitch = true,
   }) async {
     await _releaseCurrentController();
     if (!mounted) return;
@@ -262,6 +263,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           startSeconds: startSeconds,
           formatOverride: formatHint,
           allowPrefetchProxy: false,
+          allowFallbackSwitch: allowFallbackSwitch,
         );
         return;
       }
@@ -273,11 +275,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           startSeconds: startSeconds,
           formatOverride: VideoFormat.hls,
           allowPrefetchProxy: allowPrefetchProxy,
+          allowFallbackSwitch: allowFallbackSwitch,
         );
         return;
       }
       final fallback = _streamSource?.resolvedFallbackUrl;
-      if (!_usingFallback && fallback != null && fallback != url) {
+      if (allowFallbackSwitch &&
+          !_usingFallback &&
+          fallback != null &&
+          fallback != url) {
         _usingFallback = true;
         await _initVideo(fallback, headers, startSeconds: startSeconds);
       } else {
@@ -334,6 +340,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                 _streamSource?.effectiveHeaders ?? const {},
                 startSeconds: resumeAt,
                 allowPrefetchProxy: false,
+                allowFallbackSwitch: false,
               );
               if (mounted) setState(() => _loading = false);
               return;
@@ -354,16 +361,17 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
               if (!mounted) return;
               _activeRequest = session.request;
               _streamSource = session.source;
-              final url = _usingFallback
-                  ? (session.source.resolvedFallbackUrl ??
-                      session.source.primaryUrl)
-                  : (session.source.primaryUrl ??
-                      session.source.resolvedFallbackUrl);
+              final refreshedPrimary = session.source.primaryUrl;
+              final refreshedFallback = session.source.resolvedFallbackUrl;
+              final url = refreshedPrimary ?? refreshedFallback;
               if (url == null) continue;
+              _usingFallback = refreshedPrimary == null;
               await _initVideo(
                 url,
                 session.source.effectiveHeaders,
                 startSeconds: resumeAt,
+                allowPrefetchProxy: false,
+                allowFallbackSwitch: false,
               );
               if (mounted) setState(() => _loading = false);
               return;
@@ -384,6 +392,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                 fallback,
                 _streamSource?.effectiveHeaders ?? const {},
                 startSeconds: resumeAt,
+                allowFallbackSwitch: false,
               );
               if (mounted) setState(() => _loading = false);
               return;
@@ -530,7 +539,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     if (target == null || controller == null || !controller.value.isInitialized) {
       return;
     }
-    _recoveryPolicy.recordProgress(target.inMilliseconds / 1000.0);
+    _recoveryPolicy.setResumePosition(target.inMilliseconds / 1000.0);
     unawaited(controller.seekTo(target));
   }
 

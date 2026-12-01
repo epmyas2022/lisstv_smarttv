@@ -20,17 +20,29 @@ class PlaybackRecoveryPolicy {
 
   double get lastKnownPositionSeconds => _lastKnownPositionSeconds;
 
+  void setResumePosition(double positionSeconds) {
+    if (!positionSeconds.isFinite || positionSeconds < 0) return;
+    _lastKnownPositionSeconds = positionSeconds;
+  }
+
   void recordProgress(double positionSeconds) {
     if (!positionSeconds.isFinite || positionSeconds < 0) return;
-    if (positionSeconds > 0 || _lastKnownPositionSeconds == 0) {
-      _lastKnownPositionSeconds = positionSeconds;
-    }
+    if (positionSeconds <= 0 && _lastKnownPositionSeconds > 0) return;
 
     final recoveryAnchor = _lastRecoveryPositionSeconds;
-    if (recoveryAnchor != null &&
-        (positionSeconds - recoveryAnchor).abs() >= stableProgressResetSeconds) {
-      _clearAttempts();
+    if (recoveryAnchor != null) {
+      // Ignore pre-seek / backward ticks while ExoPlayer is seeking back to recoveryAnchor.
+      if (positionSeconds < recoveryAnchor) {
+        return;
+      }
+      _lastKnownPositionSeconds = positionSeconds;
+      if (positionSeconds >= recoveryAnchor + stableProgressResetSeconds) {
+        _clearAttempts();
+      }
+      return;
     }
+
+    _lastKnownPositionSeconds = positionSeconds;
   }
 
   PlaybackRecoveryAction nextAction({

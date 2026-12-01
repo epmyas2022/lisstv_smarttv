@@ -359,4 +359,134 @@ video.m3u8
     expect(proxy.hasInFlightPrefetch(0, 1), isFalse);
     expect(proxy.hasInFlightPrefetch(0, 2), isFalse);
   });
+
+  test('returns null for separate audio master when URI precedes TYPE=AUDIO', () async {
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => upstream.close(force: true));
+
+    upstream.listen((req) async {
+      req.response.write('''
+#EXTM3U
+#EXT-X-MEDIA:URI="audio.m3u8",TYPE=AUDIO,GROUP-ID="aud",NAME="ES"
+#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1920x1080,AUDIO="aud"
+video.m3u8
+''');
+      await req.response.close();
+    });
+
+    final proxy = LocalHlsPrefetchProxy();
+    addTearDown(proxy.dispose);
+
+    final localUri = await proxy.start(
+      manifestUri: Uri.parse('http://127.0.0.1:${upstream.port}/master.m3u8'),
+    );
+    expect(localUri, isNull);
+  });
+
+  test('rewrites relative URI in non-audio #EXT-X-MEDIA master tags to /raw', () async {
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => upstream.close(force: true));
+
+    upstream.listen((req) async {
+      if (req.uri.path == '/hls/master.m3u8') {
+        req.response.write('''
+#EXTM3U
+#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="ES",URI="subs/es.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1920x1080,SUBTITLES="subs"
+1080p.m3u8
+''');
+      } else {
+        req.response.statusCode = HttpStatus.notFound;
+      }
+      await req.response.close();
+    });
+
+    final proxy = LocalHlsPrefetchProxy();
+    addTearDown(proxy.dispose);
+
+    final localUri = await proxy.start(
+      manifestUri: Uri.parse('http://127.0.0.1:${upstream.port}/hls/master.m3u8'),
+    );
+    expect(localUri, isNotNull);
+
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+
+    final (status, body) = await _getText(client, localUri!);
+    expect(status, HttpStatus.ok);
+    expect(body, contains('/raw?u='));
+    expect(body, contains(Uri.encodeQueryComponent('http://127.0.0.1:${upstream.port}/hls/subs/es.m3u8')));
+  });
+
+  test('aborts mid-body stalled prefetch immediately after headers were sent', () async {
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => upstream.close(force: true));
+
+    final stallCompleter = Completer<void>();
+    addTearDown(() {
+      if (!stallCompleter.isCompleted) stallCompleter.complete();
+    });
+
+    upstream.listen((req) async {
+      final path = req.uri.path;
+      if (path == '/media.m3u8') {
+        final buf = StringBuffer('#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n');
+        for (var i = 0; i <= 12; i++) {
+          buf.writeln('#EXTINF:4.0,');
+          buf.writeln('/seg$i.ts');
+        }
+        buf.writeln('#EXT-X-ENDLIST');
+        req.response.write(buf.toString());
+        await req.response.close();
+      } else if (path == '/seg1.ts') {
+        // Send headers + first chunk immediately, then stall mid-body
+        req.response.statusCode = HttpStatus.ok;
+        req.response.add(utf8.encode('PARTIAL'));
+        await req.response.flush();
+        await Future.any([
+          stallCompleter.future,
+          Future<void>.delayed(const Duration(seconds: 5)),
+        ]);
+        try {
+          await req.response.close();
+        } catch (_) {}
+      } else if (path.startsWith('/seg')) {
+        req.response.add(utf8.encode('DATA:$path'));
+        await req.response.close();
+      } else {
+        req.response.statusCode = HttpStatus.notFound;
+        await req.response.close();
+      }
+    });
+
+    final proxy = LocalHlsPrefetchProxy(
+      prefetchAhead: 1,
+      retryBaseDelay: const Duration(milliseconds: 10),
+    );
+    addTearDown(proxy.dispose);
+
+    final localUri = await proxy.start(
+      manifestUri: Uri.parse('http://127.0.0.1:${upstream.port}/media.m3u8'),
+    );
+    expect(localUri, isNotNull);
+
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+
+    await _getText(client, Uri.parse('http://127.0.0.1:${proxy.port}/seg?v=0&i=0'));
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    expect(proxy.hasInFlightPrefetch(0, 1), isTrue);
+
+    final sw = Stopwatch()..start();
+    final (status, body) = await _getText(
+      client,
+      Uri.parse('http://127.0.0.1:${proxy.port}/seg?v=0&i=10'),
+    );
+    sw.stop();
+
+    expect(status, HttpStatus.ok);
+    expect(body, 'DATA:/seg10.ts');
+    expect(sw.elapsedMilliseconds, lessThan(1000));
+    expect(proxy.hasInFlightPrefetch(0, 1), isFalse);
+  });
 }

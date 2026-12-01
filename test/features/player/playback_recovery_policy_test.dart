@@ -112,4 +112,44 @@ void main() {
     policy.reset(initialPositionSeconds: 10.0);
     expect(policy.lastKnownPositionSeconds, 10.0);
   });
+
+  test('does not reset recovery attempts on 0.0 or backward pre-seek ticks after nextAction', () {
+    final policy = PlaybackRecoveryPolicy();
+    policy.recordProgress(120.0);
+
+    expect(
+      policy.nextAction(
+        usingProxy: true,
+        hasDistinctFallback: false,
+        usingFallback: false,
+      ),
+      PlaybackRecoveryAction.retryDirectWithoutProxy,
+    );
+
+    // Pre-seek 0.0 or early backward ticks must NOT clear recovery budget
+    policy.recordProgress(0.0);
+    policy.recordProgress(0.5);
+    expect(policy.lastKnownPositionSeconds, 120.0);
+
+    expect(
+      policy.nextAction(
+        usingProxy: true,
+        hasDistinctFallback: false,
+        usingFallback: false,
+      ),
+      PlaybackRecoveryAction.reResolveSession,
+    );
+
+    // Updating target seek position must not clear recovery budget either
+    policy.setResumePosition(150.0);
+    expect(policy.lastKnownPositionSeconds, 150.0);
+    expect(
+      policy.nextAction(
+        usingProxy: true,
+        hasDistinctFallback: false,
+        usingFallback: false,
+      ),
+      PlaybackRecoveryAction.giveUp,
+    );
+  });
 }

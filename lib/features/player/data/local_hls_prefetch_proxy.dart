@@ -69,8 +69,7 @@ class LocalHlsPrefetchProxy {
       if (isMaster) {
         // If the master playlist declares separate audio tracks (#EXT-X-MEDIA:TYPE=AUDIO with URI),
         // let ExoPlayer play directly so we never lose audio.
-        if (RegExp(r'#EXT-X-MEDIA:.*TYPE=AUDIO.*URI="', caseSensitive: false)
-            .hasMatch(body)) {
+        if (_hasSeparateAudioTrack(body)) {
           await dispose();
           return null;
         }
@@ -302,18 +301,30 @@ class LocalHlsPrefetchProxy {
   ) async {
     _abortStalePrefetches(variantIdx, segIdx);
     _evictOutsideWindow(variantIdx, segIdx - 1);
-    _prefetchUpcoming(variantIdx, segIdx);
 
     final key = _SegmentKey(variantIdx, segIdx);
     Uint8List? bytes = _cache.remove(key);
-    if (bytes == null) {
+    if (bytes != null) {
+      _prefetchUpcoming(variantIdx, segIdx);
+    } else {
       final pending = _inFlight[key];
       if (pending != null) {
+        _prefetchUpcoming(variantIdx, segIdx);
         bytes = await pending.future;
         _cache.remove(key);
+        if (pending.token.isAborted) {
+          request.response.statusCode = HttpStatus.serviceUnavailable;
+          await request.response.close();
+          return;
+        }
+        bytes ??= await _fetchBytes(segmentUri, maxAttempts: maxFetchAttempts);
+      } else {
+        final activeFuture =
+            _fetchBytes(segmentUri, maxAttempts: maxFetchAttempts);
+        _prefetchUpcoming(variantIdx, segIdx);
+        bytes = await activeFuture;
       }
     }
-    bytes ??= await _fetchBytes(segmentUri, maxAttempts: maxFetchAttempts);
 
     if (_disposed) {
       request.response.statusCode = HttpStatus.serviceUnavailable;
@@ -462,6 +473,20 @@ class LocalHlsPrefetchProxy {
     return variants;
   }
 
+  static bool _hasSeparateAudioTrack(String masterPlaylist) {
+    final uriPattern = RegExp(r'URI="[^"]+"', caseSensitive: false);
+    final typeAudioPattern = RegExp(r'TYPE=AUDIO\b', caseSensitive: false);
+    for (final rawLine in const LineSplitter().convert(masterPlaylist)) {
+      final line = rawLine.trim();
+      if (line.toUpperCase().startsWith('#EXT-X-MEDIA:') &&
+          typeAudioPattern.hasMatch(line) &&
+          uriPattern.hasMatch(line)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   String _rewriteMasterPlaylist(
     String body,
     Uri baseUri,
@@ -471,6 +496,7 @@ class LocalHlsPrefetchProxy {
     final lines = const LineSplitter().convert(body);
     final headerLines = <String>[];
     final variants = _parseMasterVariants(body, baseUri);
+    final uriAttrPattern = RegExp(r'URI="([^"]+)"');
 
     if (preferMaxQuality) {
       variants.sort(_compareVariantsDesc);
@@ -490,7 +516,19 @@ class LocalHlsPrefetchProxy {
         continue;
       }
       if (line.startsWith('#')) {
-        headerLines.add(line);
+        if ((line.startsWith('#EXT-X-MEDIA:') ||
+                line.startsWith('#EXT-X-I-FRAME-STREAM-INF:')) &&
+            uriAttrPattern.hasMatch(line)) {
+          final rewritten = line.replaceAllMapped(uriAttrPattern, (m) {
+            final abs = baseUri.resolve(m.group(1)!).toString();
+            final proxied =
+                '$proxyBase/raw?u=${Uri.encodeQueryComponent(abs)}';
+            return 'URI="$proxied"';
+          });
+          headerLines.add(rewritten);
+        } else {
+          headerLines.add(line);
+        }
       }
     }
 
@@ -582,27 +620,21 @@ class LocalHlsPrefetchProxy {
 
         final res = await req.close().timeout(const Duration(seconds: 15));
         if (res.statusCode >= 200 && res.statusCode < 300) {
-          final builder = BytesBuilder(copy: false);
-          await for (final chunk in res.timeout(const Duration(seconds: 15))) {
-            if (_disposed || (token?.isAborted ?? false)) {
-              req.abort();
-              return null;
-            }
-            builder.add(chunk);
-          }
+          final data = await _readResponseBytes(res, token: token);
           token?.detach(req);
-          return builder.takeBytes();
-        }
+          if (data != null) return data;
+          if (_disposed || (token?.isAborted ?? false)) return null;
+        } else {
+          final status = res.statusCode;
+          try {
+            await res.drain<void>();
+          } catch (_) {}
+          token?.detach(req);
 
-        final status = res.statusCode;
-        try {
-          await res.drain<void>();
-        } catch (_) {}
-        token?.detach(req);
-
-        // Permanent missing-resource status codes: fail fast without retrying.
-        if (status == HttpStatus.notFound || status == HttpStatus.gone) {
-          return null;
+          // Permanent missing-resource status codes: fail fast without retrying.
+          if (status == HttpStatus.notFound || status == HttpStatus.gone) {
+            return null;
+          }
         }
       } catch (_) {
         try {
@@ -619,6 +651,61 @@ class LocalHlsPrefetchProxy {
       await Future<void>.delayed(Duration(milliseconds: delayMs));
     }
     return null;
+  }
+
+  Future<Uint8List?> _readResponseBytes(
+    HttpClientResponse res, {
+    _PrefetchToken? token,
+  }) {
+    if (_disposed || (token?.isAborted ?? false)) {
+      return Future.value(null);
+    }
+    final completer = Completer<Uint8List?>();
+    final builder = BytesBuilder(copy: false);
+    Timer? readTimeout;
+
+    void finish(Uint8List? value) {
+      readTimeout?.cancel();
+      if (!completer.isCompleted) {
+        completer.complete(value);
+      }
+    }
+
+    late final StreamSubscription<List<int>> sub;
+
+    void resetTimeout() {
+      readTimeout?.cancel();
+      readTimeout = Timer(const Duration(seconds: 15), () {
+        unawaited(sub.cancel());
+        finish(null);
+      });
+    }
+
+    sub = res.listen(
+      (chunk) {
+        if (_disposed || (token?.isAborted ?? false)) {
+          unawaited(sub.cancel());
+          finish(null);
+          return;
+        }
+        builder.add(chunk);
+        resetTimeout();
+      },
+      onDone: () => finish(
+        (_disposed || (token?.isAborted ?? false)) ? null : builder.takeBytes(),
+      ),
+      onError: (_) => finish(null),
+      cancelOnError: true,
+    );
+
+    resetTimeout();
+    token?.attachCancel(() {
+      readTimeout?.cancel();
+      unawaited(sub.cancel());
+      finish(null);
+    });
+
+    return completer.future;
   }
 }
 
@@ -658,6 +745,7 @@ class _SegmentKey {
 class _PrefetchToken {
   bool _aborted = false;
   HttpClientRequest? _request;
+  void Function()? _onCancel;
 
   bool get isAborted => _aborted;
 
@@ -671,14 +759,30 @@ class _PrefetchToken {
     _request = request;
   }
 
+  void attachCancel(void Function() onCancel) {
+    if (_aborted) {
+      onCancel();
+      return;
+    }
+    _onCancel = onCancel;
+  }
+
   void detach(HttpClientRequest? request) {
     if (identical(_request, request)) {
       _request = null;
     }
+    _onCancel = null;
   }
 
   void abort() {
     _aborted = true;
+    final cancel = _onCancel;
+    _onCancel = null;
+    if (cancel != null) {
+      try {
+        cancel();
+      } catch (_) {}
+    }
     final req = _request;
     _request = null;
     if (req != null) {
