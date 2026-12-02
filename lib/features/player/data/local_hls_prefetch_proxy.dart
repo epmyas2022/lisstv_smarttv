@@ -7,9 +7,9 @@ import 'dart:typed_data';
 class LocalHlsPrefetchProxy {
   LocalHlsPrefetchProxy({
     this.preferMaxQuality = true,
-    this.prefetchAhead = 4,
-    this.maxCachedSegments = 20,
-    this.maxCacheBytes = 48 * 1024 * 1024,
+    this.prefetchAhead = 6,
+    this.maxCachedSegments = 24,
+    this.maxCacheBytes = 64 * 1024 * 1024,
     this.maxFetchAttempts = 4,
     this.retryBaseDelay = const Duration(milliseconds: 250),
   });
@@ -53,7 +53,7 @@ class LocalHlsPrefetchProxy {
     _disposed = false;
     _headers = Map<String, String>.from(headers);
     _httpClient = HttpClient()
-      ..maxConnectionsPerHost = 8
+      ..maxConnectionsPerHost = 10
       ..connectionTimeout = const Duration(seconds: 10)
       ..idleTimeout = const Duration(seconds: 15);
 
@@ -315,22 +315,27 @@ class LocalHlsPrefetchProxy {
     _evictOutsideWindow(variantIdx, segIdx - 1);
 
     final key = _SegmentKey(variantIdx, segIdx);
-    _CachedSegment? segment = _removeFromCache(key);
+    final _CachedSegment? segment = _removeFromCache(key);
     if (segment != null) {
       _prefetchUpcoming(variantIdx, segIdx);
     } else {
       final pending = _inFlight[key];
       if (pending != null) {
+        pending.wasConsumed = true;
         _prefetchUpcoming(variantIdx, segIdx);
-        segment = await pending.future;
+        final hasHeaders = await pending.headersReady.future;
         _removeFromCache(key);
-        if (pending.token.isAborted) {
+        if (_disposed || pending.token.isAborted) {
           request.response.statusCode = HttpStatus.serviceUnavailable;
           await request.response.close();
           return;
         }
-        segment ??=
-            await _fetchResource(segmentUri, maxAttempts: maxFetchAttempts);
+        if (hasHeaders) {
+          await pending.pipeTo(request.response);
+          return;
+        }
+        await _streamSegmentOnMiss(request, segmentUri);
+        return;
       } else {
         _prefetchUpcoming(variantIdx, segIdx);
         await _streamSegmentOnMiss(request, segmentUri);
@@ -512,21 +517,29 @@ class LocalHlsPrefetchProxy {
         continue;
       }
       final token = _PrefetchToken();
-      final future = _fetchResource(
-        segments[targetIdx],
-        maxAttempts: maxFetchAttempts > 2 ? 2 : maxFetchAttempts,
-        token: token,
-      ).then((data) {
-        final current = _inFlight[key];
-        if (identical(current?.token, token)) {
-          _inFlight.remove(key);
-        }
-        if (!_disposed && !token.isAborted && data != null) {
-          _storeInCache(key, data);
-        }
-        return data;
-      });
-      _inFlight[key] = _InFlightPrefetch(future: future, token: token);
+      final inFlight = _InFlightPrefetch(token: token);
+      _inFlight[key] = inFlight;
+      unawaited(
+        _fetchResource(
+          segments[targetIdx],
+          maxAttempts: maxFetchAttempts > 2 ? 2 : maxFetchAttempts,
+          token: token,
+          inFlight: inFlight,
+        ).then((data) {
+          final current = _inFlight[key];
+          if (identical(current?.token, token)) {
+            _inFlight.remove(key);
+          }
+          if (!_disposed && !token.isAborted && data != null) {
+            inFlight.finishSuccess(data);
+            if (!inFlight.wasConsumed) {
+              _storeInCache(key, data);
+            }
+          } else {
+            inFlight.finishFailure();
+          }
+        }),
+      );
     }
   }
 
@@ -778,6 +791,7 @@ class LocalHlsPrefetchProxy {
     Uri uri, {
     int maxAttempts = 4,
     _PrefetchToken? token,
+    _InFlightPrefetch? inFlight,
   }) async {
     final attempts = maxAttempts < 1 ? 1 : maxAttempts;
     for (var attempt = 1; attempt <= attempts; attempt++) {
@@ -802,12 +816,21 @@ class LocalHlsPrefetchProxy {
         final res = await req.close().timeout(const Duration(seconds: 15));
         if (res.statusCode >= 200 && res.statusCode < 300) {
           final contentType = _resolveSegmentContentType(res.headers.contentType);
-          final data = await _readResponseBytes(res, token: token);
+          inFlight?.onHeaders(contentType, res.contentLength);
+          final data = await _readResponseBytes(
+            res,
+            token: token,
+            onChunk: inFlight?.addChunk,
+          );
           token?.detach(req);
           if (data != null) {
             return _CachedSegment(bytes: data, contentType: contentType);
           }
           if (_disposed || (token?.isAborted ?? false)) return null;
+          // If headers were already exposed to an active consumer, do not retry.
+          if (inFlight != null && inFlight.headersReady.isCompleted) {
+            return null;
+          }
         } else {
           final status = res.statusCode;
           try {
@@ -840,6 +863,7 @@ class LocalHlsPrefetchProxy {
   Future<Uint8List?> _readResponseBytes(
     HttpClientResponse res, {
     _PrefetchToken? token,
+    void Function(List<int> chunk)? onChunk,
   }) {
     if (_disposed || (token?.isAborted ?? false)) {
       return Future.value(null);
@@ -873,6 +897,7 @@ class LocalHlsPrefetchProxy {
           return;
         }
         builder.add(chunk);
+        onChunk?.call(chunk);
         resetTimeout();
       },
       onDone: () => finish(
@@ -988,11 +1013,92 @@ class _CachedSegment {
 }
 
 class _InFlightPrefetch {
-  const _InFlightPrefetch({
-    required this.future,
-    required this.token,
-  });
+  _InFlightPrefetch({required this.token});
 
-  final Future<_CachedSegment?> future;
   final _PrefetchToken token;
+  final Completer<bool> headersReady = Completer<bool>();
+  bool wasConsumed = false;
+
+  String _contentType = 'video/mp2t';
+  int _contentLength = -1;
+  final List<List<int>> _chunks = [];
+  bool _done = false;
+  void Function(List<int> chunk)? _onChunk;
+  void Function()? _onFinish;
+
+  void onHeaders(String contentType, int contentLength) {
+    _contentType = contentType;
+    _contentLength = contentLength;
+    if (!headersReady.isCompleted) {
+      headersReady.complete(true);
+    }
+  }
+
+  void addChunk(List<int> chunk) {
+    _chunks.add(chunk);
+    _onChunk?.call(chunk);
+  }
+
+  void finishSuccess(_CachedSegment segment) {
+    _done = true;
+    if (!headersReady.isCompleted) {
+      headersReady.complete(true);
+    }
+    _onFinish?.call();
+    _onChunk = null;
+    _onFinish = null;
+  }
+
+  void finishFailure() {
+    _done = true;
+    if (!headersReady.isCompleted) {
+      headersReady.complete(false);
+    }
+    _onFinish?.call();
+    _onChunk = null;
+    _onFinish = null;
+  }
+
+  Future<void> pipeTo(HttpResponse response) async {
+    response.statusCode = HttpStatus.ok;
+    response.bufferOutput = false;
+    response.headers.set(HttpHeaders.contentTypeHeader, _contentType);
+    response.headers.set(HttpHeaders.acceptRangesHeader, 'none');
+    if (_contentLength >= 0) {
+      response.headers.contentLength = _contentLength;
+    }
+
+    for (final chunk in List<List<int>>.from(_chunks)) {
+      try {
+        response.add(chunk);
+      } catch (_) {
+        return;
+      }
+    }
+
+    if (_done) {
+      try {
+        await response.close();
+      } catch (_) {}
+      return;
+    }
+
+    final doneCompleter = Completer<void>();
+    _onChunk = (chunk) {
+      try {
+        response.add(chunk);
+      } catch (_) {
+        _onChunk = null;
+        if (!doneCompleter.isCompleted) doneCompleter.complete();
+      }
+    };
+    _onFinish = () {
+      if (!doneCompleter.isCompleted) doneCompleter.complete();
+    };
+
+    await doneCompleter.future;
+    try {
+      await response.close();
+    } catch (_) {}
+  }
 }

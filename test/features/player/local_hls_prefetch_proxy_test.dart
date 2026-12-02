@@ -913,4 +913,89 @@ video.m3u8
     expect(s1Status, HttpStatus.ok);
     expect(s1Body, 'OK-SEG1');
   });
+
+  test('streams in-flight prefetched segment progressively before upstream finishes', () async {
+    final allowSecondChunk = Completer<void>();
+    final firstChunkSent = Completer<void>();
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => upstream.close(force: true));
+
+    upstream.listen((req) async {
+      final path = req.uri.path;
+      if (path == '/media.m3u8') {
+        req.response.write('''
+#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:4
+#EXTINF:4.0,
+/seg0.ts
+#EXTINF:4.0,
+/seg1.ts
+#EXT-X-ENDLIST
+''');
+        await req.response.close();
+      } else if (path == '/seg0.ts') {
+        req.response.bufferOutput = false;
+        req.response.headers.set(HttpHeaders.contentTypeHeader, 'video/mp2t');
+        req.response.add(utf8.encode('INFLIGHT1-'));
+        await req.response.flush();
+        if (!firstChunkSent.isCompleted) firstChunkSent.complete();
+        await allowSecondChunk.future;
+        req.response.add(utf8.encode('INFLIGHT2'));
+        await req.response.close();
+      } else if (path == '/seg1.ts') {
+        req.response.add(utf8.encode('SEG1'));
+        await req.response.close();
+      } else {
+        req.response.statusCode = HttpStatus.notFound;
+        await req.response.close();
+      }
+    });
+
+    final proxy = LocalHlsPrefetchProxy(prefetchAhead: 2);
+    addTearDown(proxy.dispose);
+
+    final localUri = await proxy.start(
+      manifestUri: Uri.parse('http://127.0.0.1:${upstream.port}/media.m3u8'),
+    );
+    expect(localUri, isNotNull);
+
+    // Wait until background prefetch of seg0 has received headers + first chunk.
+    await firstChunkSent.future.timeout(const Duration(seconds: 2));
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(proxy.hasInFlightPrefetch(0, 0), isTrue);
+
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+
+    final req = await client.getUrl(
+      Uri.parse('http://127.0.0.1:${proxy.port}/seg/0/0.ts'),
+    );
+    final res = await req.close().timeout(const Duration(seconds: 2));
+    expect(res.statusCode, HttpStatus.ok);
+
+    final received = StringBuffer();
+    final gotFirstChunk = Completer<void>();
+    final done = Completer<void>();
+
+    res.transform(utf8.decoder).listen(
+      (chunk) {
+        received.write(chunk);
+        if (received.toString().contains('INFLIGHT1-') &&
+            !gotFirstChunk.isCompleted) {
+          gotFirstChunk.complete();
+        }
+      },
+      onDone: () {
+        if (!done.isCompleted) done.complete();
+      },
+    );
+
+    await gotFirstChunk.future.timeout(const Duration(seconds: 2));
+    expect(received.toString(), 'INFLIGHT1-');
+
+    allowSecondChunk.complete();
+    await done.future.timeout(const Duration(seconds: 2));
+    expect(received.toString(), 'INFLIGHT1-INFLIGHT2');
+  });
 }
