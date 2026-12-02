@@ -221,8 +221,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     if (isHls && useLocalProxy) {
       final proxy = LocalHlsPrefetchProxy(
         preferMaxQuality: true,
-        prefetchAhead: 2,
-        maxCachedSegments: 10,
+        prefetchAhead: 4,
+        maxCachedSegments: 20,
+        maxCacheBytes: 48 * 1024 * 1024,
       );
       final localUri = await proxy.start(
         manifestUri: playbackUri,

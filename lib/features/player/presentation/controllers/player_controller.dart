@@ -40,20 +40,10 @@ bool shouldUseLocalHlsProxy({
   StreamSource? source,
   String? provider,
 }) {
-  if (source?.directSegments == true) return false;
-  if (provider?.trim().toLowerCase() == 'gnula') return false;
-  final uri = Uri.tryParse(url);
-  if (uri != null) {
-    final hasDirectSegmentsParam = uri.queryParameters.entries.any(
-      (entry) =>
-          entry.key.toLowerCase() == 'directsegments' &&
-          entry.value.toLowerCase() == 'true',
-    );
-    if (hasDirectSegmentsParam) return false;
-  } else if (url.toLowerCase().contains('directsegments=true')) {
-    return false;
-  }
-  return true;
+  final uri = Uri.tryParse(url.trim());
+  if (uri == null || uri.host.isEmpty) return false;
+  final scheme = uri.scheme.toLowerCase();
+  return scheme == 'http' || scheme == 'https';
 }
 
 class ResolvedPlaybackSession {

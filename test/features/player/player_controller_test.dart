@@ -126,36 +126,36 @@ void main() {
   });
 
   group('shouldUseLocalHlsProxy', () {
-    test('returns false when StreamSource.directSegments is true', () {
+    test('returns true when StreamSource.directSegments is true', () {
       expect(
         shouldUseLocalHlsProxy(
           url: 'https://lisstv.isaacdev.site/api/video/m3u8?url=https%3A%2F%2Fcdn.test%2Fmaster.m3u8',
           source: const StreamSource(directSegments: true),
           provider: 'megadede',
         ),
-        isFalse,
+        isTrue,
       );
     });
 
-    test('returns false when URL contains directSegments=true query param', () {
+    test('returns true when URL contains directSegments=true query param', () {
       expect(
         shouldUseLocalHlsProxy(
           url: 'https://lisstv.isaacdev.site/api/video/m3u8?url=abc&directSegments=true&referer=x',
           source: const StreamSource(directSegments: false),
           provider: 'megadede',
         ),
-        isFalse,
+        isTrue,
       );
     });
 
-    test('returns false for gnula provider even on MinIO cached path without directSegments', () {
+    test('returns true for gnula provider including MinIO cached path', () {
       expect(
         shouldUseLocalHlsProxy(
           url: 'https://lisstv.isaacdev.site/api/video/m3u8?path=visionquest-1x02',
           source: const StreamSource(directSegments: false),
           provider: ' Gnula ',
         ),
-        isFalse,
+        isTrue,
       );
     });
 
@@ -175,6 +175,17 @@ void main() {
           provider: null,
         ),
         isTrue,
+      );
+    });
+
+    test('returns false for empty or non-HTTP(S) URLs', () {
+      expect(
+        shouldUseLocalHlsProxy(url: '', provider: 'gnula'),
+        isFalse,
+      );
+      expect(
+        shouldUseLocalHlsProxy(url: 'file:///local/video.m3u8', provider: 'gnula'),
+        isFalse,
       );
     });
 
