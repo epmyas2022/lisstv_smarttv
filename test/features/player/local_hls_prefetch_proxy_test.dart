@@ -573,4 +573,201 @@ video.m3u8
     expect(res.headers.value(HttpHeaders.acceptRangesHeader), 'none');
     expect(body, 'TS-BYTES');
   });
+
+  test('pre-warms first prefetchAhead segments immediately when loading a master variant', () async {
+    final hitCounts = <String, int>{};
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => upstream.close(force: true));
+
+    upstream.listen((req) async {
+      final path = req.uri.path;
+      hitCounts[path] = (hitCounts[path] ?? 0) + 1;
+
+      if (path == '/master.m3u8') {
+        req.response.write('''
+#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=4500000,RESOLUTION=1920x1080
+/1080p.m3u8
+''');
+      } else if (path == '/1080p.m3u8') {
+        req.response.write('''
+#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:4
+#EXTINF:4.0,
+/seg0.ts
+#EXTINF:4.0,
+/seg1.ts
+#EXTINF:4.0,
+/seg2.ts
+#EXTINF:4.0,
+/seg3.ts
+#EXTINF:4.0,
+/seg4.ts
+#EXT-X-ENDLIST
+''');
+      } else if (path.startsWith('/seg')) {
+        req.response.add(utf8.encode('DATA:$path'));
+      } else {
+        req.response.statusCode = HttpStatus.notFound;
+      }
+      await req.response.close();
+    });
+
+    final proxy = LocalHlsPrefetchProxy(
+      prefetchAhead: 4,
+      retryBaseDelay: const Duration(milliseconds: 10),
+    );
+    addTearDown(proxy.dispose);
+
+    final localUri = await proxy.start(
+      manifestUri: Uri.parse('http://127.0.0.1:${upstream.port}/master.m3u8'),
+    );
+    expect(localUri, isNotNull);
+
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+
+    final (plStatus, _) = await _getText(
+      client,
+      Uri.parse('http://127.0.0.1:${proxy.port}/variant?v=0'),
+    );
+    expect(plStatus, HttpStatus.ok);
+
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    expect(hitCounts['/seg0.ts'], 1);
+    expect(hitCounts['/seg1.ts'], 1);
+    expect(hitCounts['/seg2.ts'], 1);
+    expect(hitCounts['/seg3.ts'], 1);
+    expect(hitCounts['/seg4.ts'], isNull);
+  });
+
+  test('enforces maxCacheBytes budget and handles segments larger than budget without crashing', () async {
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => upstream.close(force: true));
+
+    upstream.listen((req) async {
+      final path = req.uri.path;
+      if (path == '/media.m3u8') {
+        req.response.write('''
+#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:4
+#EXTINF:4.0,
+/seg0.ts
+#EXTINF:4.0,
+/seg1.ts
+#EXTINF:4.0,
+/seg2.ts
+#EXTINF:4.0,
+/seg3.ts
+#EXTINF:4.0,
+/seg4.ts
+#EXT-X-ENDLIST
+''');
+      } else if (path == '/seg4.ts') {
+        req.response.add(List<int>.filled(150, 65));
+      } else if (path.startsWith('/seg')) {
+        req.response.add(List<int>.filled(60, 66));
+      } else {
+        req.response.statusCode = HttpStatus.notFound;
+      }
+      await req.response.close();
+    });
+
+    final proxy = LocalHlsPrefetchProxy(
+      prefetchAhead: 3,
+      maxCachedSegments: 20,
+      maxCacheBytes: 100,
+      retryBaseDelay: const Duration(milliseconds: 10),
+    );
+    addTearDown(proxy.dispose);
+
+    final localUri = await proxy.start(
+      manifestUri: Uri.parse('http://127.0.0.1:${upstream.port}/media.m3u8'),
+    );
+    expect(localUri, isNotNull);
+
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+
+    final (s0Status, _) = await _getText(
+      client,
+      Uri.parse('http://127.0.0.1:${proxy.port}/seg/0/0.ts'),
+    );
+    expect(s0Status, HttpStatus.ok);
+
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    expect(proxy.cachedBytes, lessThanOrEqualTo(100));
+
+    final (s4Status, s4Body) = await _getText(
+      client,
+      Uri.parse('http://127.0.0.1:${proxy.port}/seg/0/4.ts'),
+    );
+    expect(s4Status, HttpStatus.ok);
+    expect(s4Body.length, 150);
+    expect(proxy.cachedBytes, lessThanOrEqualTo(100));
+  });
+
+  test('preserves specific upstream Content-Type and falls back to video/mp2t for generic types', () async {
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => upstream.close(force: true));
+
+    upstream.listen((req) async {
+      final path = req.uri.path;
+      if (path == '/media.m3u8') {
+        req.response.write('''
+#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:4
+#EXTINF:4.0,
+/seg0.m4s
+#EXTINF:4.0,
+/seg1.ts
+#EXT-X-ENDLIST
+''');
+      } else if (path == '/seg0.m4s') {
+        req.response.headers.set(HttpHeaders.contentTypeHeader, 'video/mp4');
+        req.response.add(utf8.encode('MP4-BYTES'));
+      } else if (path == '/seg1.ts') {
+        req.response.headers.set(
+          HttpHeaders.contentTypeHeader,
+          'application/octet-stream',
+        );
+        req.response.add(utf8.encode('TS-BYTES'));
+      } else {
+        req.response.statusCode = HttpStatus.notFound;
+      }
+      await req.response.close();
+    });
+
+    final proxy = LocalHlsPrefetchProxy(prefetchAhead: 2);
+    addTearDown(proxy.dispose);
+
+    final localUri = await proxy.start(
+      manifestUri: Uri.parse('http://127.0.0.1:${upstream.port}/media.m3u8'),
+    );
+    expect(localUri, isNotNull);
+
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+
+    final req0 = await client.getUrl(
+      Uri.parse('http://127.0.0.1:${proxy.port}/seg/0/0.ts'),
+    );
+    final res0 = await req0.close();
+    await res0.drain<void>();
+    expect(res0.statusCode, HttpStatus.ok);
+    expect(res0.headers.contentType?.mimeType, 'video/mp4');
+
+    final req1 = await client.getUrl(
+      Uri.parse('http://127.0.0.1:${proxy.port}/seg/0/1.ts'),
+    );
+    final res1 = await req1.close();
+    await res1.drain<void>();
+    expect(res1.statusCode, HttpStatus.ok);
+    expect(res1.headers.contentType?.mimeType, 'video/mp2t');
+  });
 }

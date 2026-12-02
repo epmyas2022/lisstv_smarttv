@@ -7,8 +7,9 @@ import 'dart:typed_data';
 class LocalHlsPrefetchProxy {
   LocalHlsPrefetchProxy({
     this.preferMaxQuality = true,
-    this.prefetchAhead = 2,
-    this.maxCachedSegments = 10,
+    this.prefetchAhead = 4,
+    this.maxCachedSegments = 20,
+    this.maxCacheBytes = 48 * 1024 * 1024,
     this.maxFetchAttempts = 4,
     this.retryBaseDelay = const Duration(milliseconds: 250),
   });
@@ -16,6 +17,7 @@ class LocalHlsPrefetchProxy {
   final bool preferMaxQuality;
   final int prefetchAhead;
   final int maxCachedSegments;
+  final int maxCacheBytes;
   final int maxFetchAttempts;
   final Duration retryBaseDelay;
 
@@ -28,12 +30,15 @@ class LocalHlsPrefetchProxy {
   final Map<int, String> _variantPlaylists = {};
   final Map<int, List<Uri>> _variantSegments = {};
   final Map<int, Future<String?>> _variantLoadsInFlight = {};
-  final LinkedHashMap<_SegmentKey, Uint8List> _cache =
-      LinkedHashMap<_SegmentKey, Uint8List>();
+  final LinkedHashMap<_SegmentKey, _CachedSegment> _cache =
+      LinkedHashMap<_SegmentKey, _CachedSegment>();
+  int _cachedBytes = 0;
   final Map<_SegmentKey, _InFlightPrefetch> _inFlight = {};
   bool _disposed = false;
 
   int get port => _server?.port ?? 0;
+
+  int get cachedBytes => _cachedBytes;
 
   int get inFlightPrefetchCount => _inFlight.length;
 
@@ -48,7 +53,7 @@ class LocalHlsPrefetchProxy {
     _disposed = false;
     _headers = Map<String, String>.from(headers);
     _httpClient = HttpClient()
-      ..maxConnectionsPerHost = 6
+      ..maxConnectionsPerHost = 8
       ..connectionTimeout = const Duration(seconds: 10)
       ..idleTimeout = const Duration(seconds: 15);
 
@@ -126,6 +131,7 @@ class LocalHlsPrefetchProxy {
     }
     _inFlight.clear();
     _cache.clear();
+    _cachedBytes = 0;
     _variantUris.clear();
     _variantPlaylists.clear();
     _variantSegments.clear();
@@ -290,6 +296,7 @@ class LocalHlsPrefetchProxy {
       );
       if ((_variantSegments[variantIdx] ?? const []).isEmpty) return null;
       _variantPlaylists[variantIdx] = rewritten;
+      _prefetchUpcoming(variantIdx, -1);
       return rewritten;
     }();
 
@@ -308,26 +315,27 @@ class LocalHlsPrefetchProxy {
     _evictOutsideWindow(variantIdx, segIdx - 1);
 
     final key = _SegmentKey(variantIdx, segIdx);
-    Uint8List? bytes = _cache.remove(key);
-    if (bytes != null) {
+    _CachedSegment? segment = _removeFromCache(key);
+    if (segment != null) {
       _prefetchUpcoming(variantIdx, segIdx);
     } else {
       final pending = _inFlight[key];
       if (pending != null) {
         _prefetchUpcoming(variantIdx, segIdx);
-        bytes = await pending.future;
-        _cache.remove(key);
+        segment = await pending.future;
+        _removeFromCache(key);
         if (pending.token.isAborted) {
           request.response.statusCode = HttpStatus.serviceUnavailable;
           await request.response.close();
           return;
         }
-        bytes ??= await _fetchBytes(segmentUri, maxAttempts: maxFetchAttempts);
+        segment ??=
+            await _fetchResource(segmentUri, maxAttempts: maxFetchAttempts);
       } else {
         final activeFuture =
-            _fetchBytes(segmentUri, maxAttempts: maxFetchAttempts);
+            _fetchResource(segmentUri, maxAttempts: maxFetchAttempts);
         _prefetchUpcoming(variantIdx, segIdx);
-        bytes = await activeFuture;
+        segment = await activeFuture;
       }
     }
 
@@ -337,7 +345,7 @@ class LocalHlsPrefetchProxy {
       return;
     }
 
-    if (bytes == null) {
+    if (segment == null) {
       request.response.statusCode = HttpStatus.badGateway;
       await request.response.close();
       return;
@@ -346,14 +354,14 @@ class LocalHlsPrefetchProxy {
     request.response.statusCode = HttpStatus.ok;
     request.response.headers.set(
       HttpHeaders.contentTypeHeader,
-      'video/mp2t',
+      segment.contentType,
     );
     request.response.headers.set(
       HttpHeaders.acceptRangesHeader,
       'none',
     );
-    request.response.headers.contentLength = bytes.length;
-    request.response.add(bytes);
+    request.response.headers.contentLength = segment.bytes.length;
+    request.response.add(segment.bytes);
     await request.response.close();
   }
 
@@ -385,7 +393,7 @@ class LocalHlsPrefetchProxy {
         continue;
       }
       final token = _PrefetchToken();
-      final future = _fetchBytes(
+      final future = _fetchResource(
         segments[targetIdx],
         maxAttempts: maxFetchAttempts > 2 ? 2 : maxFetchAttempts,
         token: token,
@@ -395,13 +403,31 @@ class LocalHlsPrefetchProxy {
           _inFlight.remove(key);
         }
         if (!_disposed && !token.isAborted && data != null) {
-          _cache[key] = data;
-          _pruneCache();
+          _storeInCache(key, data);
         }
         return data;
       });
       _inFlight[key] = _InFlightPrefetch(future: future, token: token);
     }
+  }
+
+  void _storeInCache(_SegmentKey key, _CachedSegment segment) {
+    if (maxCacheBytes > 0 && segment.bytes.length > maxCacheBytes) {
+      return;
+    }
+    _removeFromCache(key);
+    _cache[key] = segment;
+    _cachedBytes += segment.bytes.length;
+    _pruneCache();
+  }
+
+  _CachedSegment? _removeFromCache(_SegmentKey key) {
+    final removed = _cache.remove(key);
+    if (removed != null) {
+      _cachedBytes -= removed.bytes.length;
+      if (_cachedBytes < 0) _cachedBytes = 0;
+    }
+    return removed;
   }
 
   void _evictOutsideWindow(int variantIdx, int minKeepIdx) {
@@ -410,13 +436,15 @@ class LocalHlsPrefetchProxy {
         .where((k) => k.variantIdx != variantIdx || k.segmentIdx < minKeepIdx)
         .toList();
     for (final k in toRemove) {
-      _cache.remove(k);
+      _removeFromCache(k);
     }
   }
 
   void _pruneCache() {
-    while (_cache.length > maxCachedSegments) {
-      _cache.remove(_cache.keys.first);
+    while (_cache.isNotEmpty &&
+        (_cache.length > maxCachedSegments ||
+            (maxCacheBytes > 0 && _cachedBytes > maxCacheBytes))) {
+      _removeFromCache(_cache.keys.first);
     }
   }
 
@@ -603,7 +631,31 @@ class LocalHlsPrefetchProxy {
     return out.toString();
   }
 
+  static String _resolveSegmentContentType(ContentType? upstream) {
+    final mime = upstream?.mimeType.trim().toLowerCase() ?? '';
+    if (mime.isEmpty ||
+        mime == 'application/octet-stream' ||
+        mime == 'binary/octet-stream' ||
+        mime == 'text/plain') {
+      return 'video/mp2t';
+    }
+    return mime;
+  }
+
   Future<Uint8List?> _fetchBytes(
+    Uri uri, {
+    int maxAttempts = 4,
+    _PrefetchToken? token,
+  }) async {
+    final resource = await _fetchResource(
+      uri,
+      maxAttempts: maxAttempts,
+      token: token,
+    );
+    return resource?.bytes;
+  }
+
+  Future<_CachedSegment?> _fetchResource(
     Uri uri, {
     int maxAttempts = 4,
     _PrefetchToken? token,
@@ -630,9 +682,12 @@ class LocalHlsPrefetchProxy {
 
         final res = await req.close().timeout(const Duration(seconds: 15));
         if (res.statusCode >= 200 && res.statusCode < 300) {
+          final contentType = _resolveSegmentContentType(res.headers.contentType);
           final data = await _readResponseBytes(res, token: token);
           token?.detach(req);
-          if (data != null) return data;
+          if (data != null) {
+            return _CachedSegment(bytes: data, contentType: contentType);
+          }
           if (_disposed || (token?.isAborted ?? false)) return null;
         } else {
           final status = res.statusCode;
@@ -803,12 +858,22 @@ class _PrefetchToken {
   }
 }
 
+class _CachedSegment {
+  const _CachedSegment({
+    required this.bytes,
+    required this.contentType,
+  });
+
+  final Uint8List bytes;
+  final String contentType;
+}
+
 class _InFlightPrefetch {
   const _InFlightPrefetch({
     required this.future,
     required this.token,
   });
 
-  final Future<Uint8List?> future;
+  final Future<_CachedSegment?> future;
   final _PrefetchToken token;
 }
