@@ -332,10 +332,9 @@ class LocalHlsPrefetchProxy {
         segment ??=
             await _fetchResource(segmentUri, maxAttempts: maxFetchAttempts);
       } else {
-        final activeFuture =
-            _fetchResource(segmentUri, maxAttempts: maxFetchAttempts);
         _prefetchUpcoming(variantIdx, segIdx);
-        segment = await activeFuture;
+        await _streamSegmentOnMiss(request, segmentUri);
+        return;
       }
     }
 
@@ -363,6 +362,126 @@ class LocalHlsPrefetchProxy {
     request.response.headers.contentLength = segment.bytes.length;
     request.response.add(segment.bytes);
     await request.response.close();
+  }
+
+  Future<void> _streamSegmentOnMiss(
+    HttpRequest request,
+    Uri segmentUri,
+  ) async {
+    final attempts = maxFetchAttempts < 1 ? 1 : maxFetchAttempts;
+    for (var attempt = 1; attempt <= attempts; attempt++) {
+      final client = _httpClient;
+      if (client == null || _disposed) {
+        request.response.statusCode = HttpStatus.serviceUnavailable;
+        await request.response.close();
+        return;
+      }
+
+      HttpClientRequest? upstreamReq;
+      try {
+        upstreamReq =
+            await client.getUrl(segmentUri).timeout(const Duration(seconds: 10));
+        if (_disposed) {
+          upstreamReq.abort();
+          request.response.statusCode = HttpStatus.serviceUnavailable;
+          await request.response.close();
+          return;
+        }
+        _headers.forEach((key, value) {
+          upstreamReq!.headers.set(key, value);
+        });
+
+        final upstreamRes =
+            await upstreamReq.close().timeout(const Duration(seconds: 15));
+        if (upstreamRes.statusCode >= 200 && upstreamRes.statusCode < 300) {
+          request.response.statusCode = HttpStatus.ok;
+          request.response.bufferOutput = false;
+          request.response.headers.set(
+            HttpHeaders.contentTypeHeader,
+            _resolveSegmentContentType(upstreamRes.headers.contentType),
+          );
+          request.response.headers.set(
+            HttpHeaders.acceptRangesHeader,
+            'none',
+          );
+          if (upstreamRes.contentLength >= 0) {
+            request.response.headers.contentLength = upstreamRes.contentLength;
+          }
+
+          final completer = Completer<void>();
+          Timer? readTimeout;
+          late final StreamSubscription<List<int>> sub;
+
+          void finish() {
+            readTimeout?.cancel();
+            if (!completer.isCompleted) {
+              completer.complete();
+            }
+          }
+
+          void resetTimeout() {
+            readTimeout?.cancel();
+            readTimeout = Timer(const Duration(seconds: 15), () {
+              unawaited(sub.cancel());
+              finish();
+            });
+          }
+
+          sub = upstreamRes.listen(
+            (chunk) {
+              if (_disposed) {
+                unawaited(sub.cancel());
+                finish();
+                return;
+              }
+              try {
+                request.response.add(chunk);
+              } catch (_) {
+                unawaited(sub.cancel());
+                finish();
+                return;
+              }
+              resetTimeout();
+            },
+            onDone: finish,
+            onError: (_) => finish(),
+            cancelOnError: true,
+          );
+
+          resetTimeout();
+          await completer.future;
+          try {
+            await request.response.close();
+          } catch (_) {}
+          return;
+        }
+
+        final status = upstreamRes.statusCode;
+        try {
+          await upstreamRes.drain<void>();
+        } catch (_) {}
+        if (status == HttpStatus.notFound || status == HttpStatus.gone) {
+          break;
+        }
+      } catch (_) {
+        try {
+          upstreamReq?.abort();
+        } catch (_) {}
+      }
+
+      if (_disposed || attempt >= attempts) {
+        break;
+      }
+
+      final delayMs = retryBaseDelay.inMilliseconds * (1 << (attempt - 1));
+      await Future<void>.delayed(Duration(milliseconds: delayMs));
+    }
+
+    request.response.statusCode =
+        _disposed ? HttpStatus.serviceUnavailable : HttpStatus.badGateway;
+    try {
+      await request.response.close();
+    } catch (_) {}
   }
 
   void _abortStalePrefetches(int variantIdx, int activeSegIdx) {

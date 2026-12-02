@@ -770,4 +770,147 @@ video.m3u8
     expect(res1.statusCode, HttpStatus.ok);
     expect(res1.headers.contentType?.mimeType, 'video/mp2t');
   });
+
+  test('streams active segment chunks progressively on cache miss before upstream finishes', () async {
+    final allowSecondChunk = Completer<void>();
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => upstream.close(force: true));
+
+    upstream.listen((req) async {
+      final path = req.uri.path;
+      if (path == '/media.m3u8') {
+        req.response.write('''
+#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:4
+#EXTINF:4.0,
+/seg0.ts
+#EXT-X-ENDLIST
+''');
+        await req.response.close();
+      } else if (path == '/seg0.ts') {
+        req.response.bufferOutput = false;
+        req.response.headers.set(HttpHeaders.contentTypeHeader, 'video/mp2t');
+        req.response.add(utf8.encode('CHUNK1-'));
+        await req.response.flush();
+        await allowSecondChunk.future;
+        req.response.add(utf8.encode('CHUNK2'));
+        await req.response.close();
+      } else {
+        req.response.statusCode = HttpStatus.notFound;
+        await req.response.close();
+      }
+    });
+
+    final proxy = LocalHlsPrefetchProxy(prefetchAhead: 0);
+    addTearDown(proxy.dispose);
+
+    final localUri = await proxy.start(
+      manifestUri: Uri.parse('http://127.0.0.1:${upstream.port}/media.m3u8'),
+    );
+    expect(localUri, isNotNull);
+
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+
+    final req = await client.getUrl(
+      Uri.parse('http://127.0.0.1:${proxy.port}/seg/0/0.ts'),
+    );
+    final res = await req.close();
+    expect(res.statusCode, HttpStatus.ok);
+
+    final received = StringBuffer();
+    final gotFirstChunk = Completer<void>();
+    final done = Completer<void>();
+
+    res.transform(utf8.decoder).listen(
+      (chunk) {
+        received.write(chunk);
+        if (received.toString().contains('CHUNK1-') &&
+            !gotFirstChunk.isCompleted) {
+          gotFirstChunk.complete();
+        }
+      },
+      onDone: () {
+        if (!done.isCompleted) done.complete();
+      },
+    );
+
+    await gotFirstChunk.future.timeout(const Duration(seconds: 2));
+    expect(received.toString(), 'CHUNK1-');
+
+    allowSecondChunk.complete();
+    await done.future.timeout(const Duration(seconds: 2));
+    expect(received.toString(), 'CHUNK1-CHUNK2');
+  });
+
+  test('closes cleanly without throwing if upstream aborts mid-stream on cache miss', () async {
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => upstream.close(force: true));
+
+    upstream.listen((req) async {
+      final path = req.uri.path;
+      if (path == '/media.m3u8') {
+        req.response.write('''
+#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:4
+#EXTINF:4.0,
+/seg0.ts
+#EXTINF:4.0,
+/seg1.ts
+#EXT-X-ENDLIST
+''');
+        await req.response.close();
+      } else if (path == '/seg0.ts') {
+        final socket = await req.response.detachSocket(writeHeaders: false);
+        socket.write(
+          'HTTP/1.1 200 OK\r\n'
+          'Content-Type: video/mp2t\r\n'
+          'Content-Length: 1000\r\n'
+          '\r\n'
+          'PARTIAL',
+        );
+        await socket.flush();
+        socket.destroy();
+      } else if (path == '/seg1.ts') {
+        req.response.add(utf8.encode('OK-SEG1'));
+        await req.response.close();
+      } else {
+        req.response.statusCode = HttpStatus.notFound;
+        await req.response.close();
+      }
+    });
+
+    final proxy = LocalHlsPrefetchProxy(
+      prefetchAhead: 0,
+      maxFetchAttempts: 2,
+      retryBaseDelay: const Duration(milliseconds: 10),
+    );
+    addTearDown(proxy.dispose);
+
+    final localUri = await proxy.start(
+      manifestUri: Uri.parse('http://127.0.0.1:${upstream.port}/media.m3u8'),
+    );
+    expect(localUri, isNotNull);
+
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+
+    try {
+      await _getText(
+        client,
+        Uri.parse('http://127.0.0.1:${proxy.port}/seg/0/0.ts'),
+      );
+    } catch (_) {
+      // Mid-stream abort may surface as a client-side HttpException; proxy must stay healthy.
+    }
+
+    final (s1Status, s1Body) = await _getText(
+      client,
+      Uri.parse('http://127.0.0.1:${proxy.port}/seg/0/1.ts'),
+    );
+    expect(s1Status, HttpStatus.ok);
+    expect(s1Body, 'OK-SEG1');
+  });
 }
