@@ -9,7 +9,9 @@ import 'package:lisstv_smarttv/core/widgets/feedback/app_error_view.dart';
 import 'package:lisstv_smarttv/core/widgets/focus/tv_focusable.dart';
 import 'package:lisstv_smarttv/core/widgets/input/tv_onscreen_keyboard.dart';
 import 'package:lisstv_smarttv/core/widgets/layout/tv_top_navbar.dart';
+import 'package:lisstv_smarttv/features/search/presentation/controllers/recent_searches_controller.dart';
 import 'package:lisstv_smarttv/features/search/presentation/controllers/search_controller.dart';
+import 'package:lisstv_smarttv/features/search/presentation/widgets/search_discovery_panel.dart';
 import 'package:lisstv_smarttv/features/search/presentation/widgets/search_results_grid.dart';
 import 'package:lisstv_smarttv/platform/tv_launcher/tv_launcher_providers.dart';
 import 'package:material_ui/material_ui.dart';
@@ -76,16 +78,22 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     final spoken = await ref.read(tvLauncherBridgeProvider).startVoiceSearch();
     if (!mounted) return;
     if (spoken != null && spoken.trim().isNotEmpty) {
-      final clean = spoken.trim();
-      _debounce?.cancel();
-      setState(() => _query = clean);
-      await ref.read(searchControllerProvider.notifier).search(clean);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _focusResults();
-      });
+      await _runImmediateSearch(spoken.trim());
     } else if (_micFocusNode.canRequestFocus) {
       _micFocusNode.requestFocus();
     }
+  }
+
+  Future<void> _runImmediateSearch(String rawQuery) async {
+    final clean = rawQuery.trim();
+    if (clean.isEmpty) return;
+    _debounce?.cancel();
+    setState(() => _query = clean);
+    unawaited(ref.read(recentSearchesProvider.notifier).add(clean));
+    await ref.read(searchControllerProvider.notifier).search(clean);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _focusResults();
+    });
   }
 
   void _focusKeyboard() {
@@ -137,12 +145,15 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     _debounce?.cancel();
     final trimmed = _query.trim();
     if (trimmed.isEmpty) return;
+    unawaited(ref.read(recentSearchesProvider.notifier).add(trimmed));
     ref.read(searchControllerProvider.notifier).search(trimmed);
   }
 
   @override
   Widget build(BuildContext context) {
     final searchState = ref.watch(searchControllerProvider);
+    final recentSearches =
+        ref.watch(recentSearchesProvider).valueOrNull ?? const <String>[];
 
     return PopScope(
       canPop: false,
@@ -285,26 +296,61 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                                       .search(searchState.query),
                                 )
                               : searchState.query.isEmpty
-                                  ? const AppEmptyView(
-                                      icon: Icons.search_rounded,
-                                      title: 'Busca películas o series',
-                                      subtitle:
-                                          'Usa el teclado en pantalla; los resultados aparecerán aquí al instante.',
+                                  ? SearchDiscoveryPanel(
+                                      recentSearches: recentSearches,
+                                      firstFocusNode: _firstResultFocusNode,
+                                      onSelectQuery: _runImmediateSearch,
+                                      onRemoveRecent: (q) => ref
+                                          .read(recentSearchesProvider.notifier)
+                                          .remove(q),
+                                      onClearAllRecent: () => ref
+                                          .read(recentSearchesProvider.notifier)
+                                          .clearAll(),
                                     )
                                   : searchState.items.isEmpty
                                       ? AppEmptyView(
                                           title:
                                               'Sin resultados para "${searchState.query}"',
                                         )
-                                      : SearchResultsGrid(
-                                          items: searchState.items,
-                                          firstItemFocusNode:
-                                              _firstResultFocusNode,
-                                          onSelectItem: (item) =>
-                                              widget.onOpenDetail(
-                                            item.link,
-                                            item.provider,
-                                          ),
+                                      : Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Padding(
+                                              padding: const EdgeInsets.only(
+                                                bottom: 12,
+                                              ),
+                                              child: Text(
+                                                'Resultados para "${searchState.query}" · ${searchState.items.length} ${searchState.items.length == 1 ? 'título' : 'títulos'}',
+                                                style: const TextStyle(
+                                                  color: AppColors.textSecondary,
+                                                  fontSize: 13,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                              ),
+                                            ),
+                                            Expanded(
+                                              child: SearchResultsGrid(
+                                                items: searchState.items,
+                                                firstItemFocusNode:
+                                                    _firstResultFocusNode,
+                                                onSelectItem: (item) {
+                                                  unawaited(
+                                                    ref
+                                                        .read(
+                                                          recentSearchesProvider
+                                                              .notifier,
+                                                        )
+                                                        .add(searchState.query),
+                                                  );
+                                                  widget.onOpenDetail(
+                                                    item.link,
+                                                    item.provider,
+                                                  );
+                                                },
+                                              ),
+                                            ),
+                                          ],
                                         ),
                     ),
                   ],
