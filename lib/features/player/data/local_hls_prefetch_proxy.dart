@@ -41,12 +41,14 @@ class LocalHlsPrefetchProxy {
   final List<Uri> _variantUris = [];
   final Map<int, String> _variantPlaylists = {};
   final Map<int, List<Uri>> _variantSegments = {};
+  final Map<int, List<double>> _variantSegmentDurations = {};
   final Map<int, Future<String?>> _variantLoadsInFlight = {};
   final LinkedHashMap<_SegmentKey, _CachedSegment> _cache =
       LinkedHashMap<_SegmentKey, _CachedSegment>();
   int _cachedBytes = 0;
   final Map<_SegmentKey, _InFlightPrefetch> _inFlight = {};
   final List<_SegmentKey> _prefetchQueue = [];
+  final List<void Function()> _bufferListeners = [];
   int _effectiveConcurrency = 3;
   int _consecutiveFailures = 0;
   int _consecutiveSuccesses = 0;
@@ -68,6 +70,97 @@ class LocalHlsPrefetchProxy {
 
   bool hasInFlightPrefetch(int variantIdx, int segmentIdx) =>
       _inFlight.containsKey(_SegmentKey(variantIdx, segmentIdx));
+
+  int get cachedAheadSegments {
+    final segments = _variantSegments[_currentAnchorVariantIdx];
+    if (segments == null) return 0;
+    var count = 0;
+    for (var idx = _currentAnchorSegIdx + 1; idx < segments.length; idx++) {
+      if (!_cache.containsKey(_SegmentKey(_currentAnchorVariantIdx, idx))) {
+        break;
+      }
+      count++;
+    }
+    return count;
+  }
+
+  double get cachedAheadSeconds {
+    final segments = _variantSegments[_currentAnchorVariantIdx];
+    if (segments == null) return 0.0;
+    final durations = _variantSegmentDurations[_currentAnchorVariantIdx];
+    var total = 0.0;
+    for (var idx = _currentAnchorSegIdx + 1; idx < segments.length; idx++) {
+      if (!_cache.containsKey(_SegmentKey(_currentAnchorVariantIdx, idx))) {
+        break;
+      }
+      final dur = (durations != null && idx < durations.length)
+          ? durations[idx]
+          : 4.0;
+      total += dur;
+    }
+    return total;
+  }
+
+  Future<void> waitForBufferCushion({
+    int minSegments = 3,
+    double minSeconds = 12.0,
+    Duration maxWait = const Duration(seconds: 7),
+  }) async {
+    bool isSatisfied() {
+      if (_disposed) return true;
+      final segments = _variantSegments[_currentAnchorVariantIdx];
+      if (segments == null) return false;
+      final startIdx = _currentAnchorSegIdx + 1;
+      final remaining = segments.length - startIdx;
+      if (remaining <= 0) return true;
+
+      final targetSegments = minSegments < remaining ? minSegments : remaining;
+      final durations = _variantSegmentDurations[_currentAnchorVariantIdx];
+      var remainingSeconds = 0.0;
+      for (var idx = startIdx; idx < segments.length; idx++) {
+        remainingSeconds += (durations != null && idx < durations.length)
+            ? durations[idx]
+            : 4.0;
+      }
+      final targetSeconds =
+          minSeconds < remainingSeconds ? minSeconds : remainingSeconds;
+
+      return cachedAheadSegments >= targetSegments &&
+          cachedAheadSeconds >= targetSeconds - 0.001;
+    }
+
+    if (isSatisfied() || maxWait <= Duration.zero) return;
+
+    final completer = Completer<void>();
+    late final void Function() listener;
+    listener = () {
+      if (isSatisfied() && !completer.isCompleted) {
+        completer.complete();
+      }
+    };
+    _bufferListeners.add(listener);
+    final timer = Timer(maxWait, () {
+      if (!completer.isCompleted) {
+        completer.complete();
+      }
+    });
+
+    try {
+      await completer.future;
+    } finally {
+      timer.cancel();
+      _bufferListeners.remove(listener);
+    }
+  }
+
+  void _notifyBufferListeners() {
+    if (_bufferListeners.isEmpty) return;
+    for (final listener in List<void Function()>.from(_bufferListeners)) {
+      try {
+        listener();
+      } catch (_) {}
+    }
+  }
 
   Future<Uri?> start({
     required Uri manifestUri,
@@ -167,7 +260,10 @@ class LocalHlsPrefetchProxy {
     _variantUris.clear();
     _variantPlaylists.clear();
     _variantSegments.clear();
+    _variantSegmentDurations.clear();
     _variantLoadsInFlight.clear();
+    _notifyBufferListeners();
+    _bufferListeners.clear();
     _rewrittenMasterPlaylist = '';
     _proxyBaseUrl = '';
 
@@ -668,6 +764,7 @@ class LocalHlsPrefetchProxy {
     _cache[key] = segment;
     _cachedBytes += segment.bytes.length;
     _pruneCache();
+    _notifyBufferListeners();
   }
 
   _CachedSegment? _removeFromCache(_SegmentKey key) {
@@ -844,9 +941,12 @@ class LocalHlsPrefetchProxy {
     required int variantIdx,
   }) {
     final segments = <Uri>[];
+    final durations = <double>[];
     final lines = const LineSplitter().convert(body);
     final out = StringBuffer();
     final uriAttrPattern = RegExp(r'URI="([^"]+)"');
+    final extInfPattern = RegExp(r'^#EXTINF:([0-9]+(?:\.[0-9]+)?)');
+    double? pendingDuration;
 
     for (final rawLine in lines) {
       final line = rawLine.trim();
@@ -855,6 +955,13 @@ class LocalHlsPrefetchProxy {
         continue;
       }
       if (line.startsWith('#')) {
+        final extInfMatch = extInfPattern.firstMatch(line);
+        if (extInfMatch != null) {
+          final parsed = double.tryParse(extInfMatch.group(1)!);
+          if (parsed != null && parsed.isFinite && parsed > 0) {
+            pendingDuration = parsed;
+          }
+        }
         if ((line.startsWith('#EXT-X-KEY:') || line.startsWith('#EXT-X-MAP:')) &&
             uriAttrPattern.hasMatch(line)) {
           final rewritten = line.replaceAllMapped(uriAttrPattern, (m) {
@@ -873,10 +980,13 @@ class LocalHlsPrefetchProxy {
       final segmentUri = baseUri.resolve(line);
       final idx = segments.length;
       segments.add(segmentUri);
+      durations.add(pendingDuration ?? 4.0);
+      pendingDuration = null;
       out.writeln('$proxyBase/seg/$variantIdx/$idx.ts');
     }
 
     _variantSegments[variantIdx] = segments;
+    _variantSegmentDurations[variantIdx] = durations;
     return out.toString();
   }
 
