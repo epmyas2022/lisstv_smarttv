@@ -683,7 +683,13 @@ class LocalHlsPrefetchProxy {
     }
 
     while (_inFlight.length < allowedSlots && _prefetchQueue.isNotEmpty) {
-      final key = _prefetchQueue.removeAt(0);
+      final key = _prefetchQueue.first;
+      if (maxCacheBytes > 0 &&
+          _cachedBytes >= (maxCacheBytes * 85) ~/ 100 &&
+          key.segmentIdx > _currentAnchorSegIdx + 2) {
+        break;
+      }
+      _prefetchQueue.removeAt(0);
       final segments = _variantSegments[key.variantIdx];
       if (segments == null ||
           key.segmentIdx < 0 ||
@@ -755,10 +761,60 @@ class LocalHlsPrefetchProxy {
       return;
     }
     _removeFromCache(key);
+
+    if (maxCacheBytes > 0 && _cachedBytes + segment.bytes.length > maxCacheBytes) {
+      // Only evict strictly lower-priority entries so distant segments never evict N+1.
+      while (_cache.isNotEmpty &&
+          _cachedBytes + segment.bytes.length > maxCacheBytes) {
+        final victim = _pickEvictionVictim(incomingKey: key);
+        if (victim == null) {
+          return;
+        }
+        _removeFromCache(victim);
+      }
+    }
+
     _cache[key] = segment;
     _cachedBytes += segment.bytes.length;
     _pruneCache();
     _notifyBufferListeners();
+  }
+
+  _SegmentKey? _pickEvictionVictim({_SegmentKey? incomingKey}) {
+    if (_cache.isEmpty) return null;
+
+    // 1. Prefer evicting segments from other variants.
+    for (final k in _cache.keys) {
+      if (k.variantIdx != _currentAnchorVariantIdx) return k;
+    }
+
+    // 2. Next evict segments behind or at the current anchor (oldest first).
+    _SegmentKey? oldestBehind;
+    for (final k in _cache.keys) {
+      if (k.segmentIdx <= _currentAnchorSegIdx) {
+        if (oldestBehind == null || k.segmentIdx < oldestBehind.segmentIdx) {
+          oldestBehind = k;
+        }
+      }
+    }
+    if (oldestBehind != null) return oldestBehind;
+
+    // 3. Finally evict the segment furthest ahead of the anchor.
+    _SegmentKey? furthestAhead;
+    for (final k in _cache.keys) {
+      if (furthestAhead == null || k.segmentIdx > furthestAhead.segmentIdx) {
+        furthestAhead = k;
+      }
+    }
+    if (furthestAhead != null &&
+        incomingKey != null &&
+        incomingKey.variantIdx == _currentAnchorVariantIdx &&
+        incomingKey.segmentIdx > _currentAnchorSegIdx &&
+        furthestAhead.segmentIdx <= incomingKey.segmentIdx) {
+      // Do not evict a closer segment to make room for a further-ahead segment.
+      return null;
+    }
+    return furthestAhead;
   }
 
   _CachedSegment? _removeFromCache(_SegmentKey key) {
@@ -784,7 +840,9 @@ class LocalHlsPrefetchProxy {
     while (_cache.isNotEmpty &&
         (_cache.length > maxCachedSegments ||
             (maxCacheBytes > 0 && _cachedBytes > maxCacheBytes))) {
-      _removeFromCache(_cache.keys.first);
+      final victim = _pickEvictionVictim();
+      if (victim == null) break;
+      _removeFromCache(victim);
     }
   }
 
@@ -1047,10 +1105,16 @@ class LocalHlsPrefetchProxy {
           if (data != null) {
             return _CachedSegment(bytes: data, contentType: contentType);
           }
+          try {
+            req.abort();
+          } catch (_) {}
           if (_disposed || (token?.isAborted ?? false)) return null;
-          // If headers were already exposed to an active consumer, do not retry.
-          if (inFlight != null && inFlight.headersReady.isCompleted) {
-            return null;
+          // If an active consumer already started reading partial chunks, do not retry.
+          if (inFlight != null) {
+            if (inFlight.wasConsumed) {
+              return null;
+            }
+            inFlight.resetForRetry();
           }
         } else {
           final status = res.statusCode;
@@ -1237,7 +1301,7 @@ class _InFlightPrefetch {
   _InFlightPrefetch({required this.token});
 
   final _PrefetchToken token;
-  final Completer<bool> headersReady = Completer<bool>();
+  Completer<bool> headersReady = Completer<bool>();
   bool wasConsumed = false;
 
   String _contentType = 'video/mp2t';
@@ -1246,6 +1310,16 @@ class _InFlightPrefetch {
   bool _done = false;
   void Function(List<int> chunk)? _onChunk;
   void Function()? _onFinish;
+
+  void resetForRetry() {
+    if (wasConsumed) return;
+    _chunks.clear();
+    _contentLength = -1;
+    _done = false;
+    if (headersReady.isCompleted) {
+      headersReady = Completer<bool>();
+    }
+  }
 
   void onHeaders(String contentType, int contentLength) {
     _contentType = contentType;

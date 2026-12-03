@@ -9,7 +9,6 @@ void main() {
 
       expect(
         policy.evaluateTick(
-          isPlaying: true,
           isBuffering: true,
           userPaused: false,
           isCushioning: false,
@@ -20,7 +19,6 @@ void main() {
       );
       expect(
         policy.evaluateTick(
-          isPlaying: true,
           isBuffering: true,
           userPaused: false,
           isCushioning: false,
@@ -31,7 +29,32 @@ void main() {
       );
       expect(
         policy.evaluateTick(
-          isPlaying: true,
+          isBuffering: true,
+          userPaused: false,
+          isCushioning: false,
+          cachedAheadSegments: 0,
+          now: t0.add(const Duration(milliseconds: 1600)),
+        ),
+        isTrue,
+      );
+    });
+
+    test('triggers even when Media3 reports isPlaying=false during STATE_BUFFERING', () {
+      final policy = BufferCushionPolicy();
+      final t0 = DateTime(2026, 12, 2, 18, 0, 0);
+
+      expect(
+        policy.evaluateTick(
+          isBuffering: true,
+          userPaused: false,
+          isCushioning: false,
+          cachedAheadSegments: 0,
+          now: t0,
+        ),
+        isFalse,
+      );
+      expect(
+        policy.evaluateTick(
           isBuffering: true,
           userPaused: false,
           isCushioning: false,
@@ -48,7 +71,6 @@ void main() {
 
       expect(
         policy.evaluateTick(
-          isPlaying: true,
           isBuffering: true,
           userPaused: false,
           isCushioning: false,
@@ -59,7 +81,6 @@ void main() {
       );
       expect(
         policy.evaluateTick(
-          isPlaying: true,
           isBuffering: true,
           userPaused: false,
           isCushioning: false,
@@ -76,7 +97,6 @@ void main() {
 
       expect(
         policy.evaluateTick(
-          isPlaying: true,
           isBuffering: true,
           userPaused: true,
           isCushioning: false,
@@ -87,7 +107,6 @@ void main() {
       );
       expect(
         policy.evaluateTick(
-          isPlaying: true,
           isBuffering: true,
           userPaused: true,
           isCushioning: false,
@@ -98,7 +117,6 @@ void main() {
       );
       expect(
         policy.evaluateTick(
-          isPlaying: true,
           isBuffering: true,
           userPaused: false,
           isCushioning: true,
@@ -117,7 +135,6 @@ void main() {
 
       expect(
         policy.evaluateTick(
-          isPlaying: true,
           isBuffering: true,
           userPaused: false,
           isCushioning: false,
@@ -128,7 +145,6 @@ void main() {
       );
       expect(
         policy.evaluateTick(
-          isPlaying: true,
           isBuffering: true,
           userPaused: false,
           isCushioning: false,
@@ -141,7 +157,6 @@ void main() {
       // After 8s cooldown, start buffering at t+9s and trigger at t+10.6s.
       expect(
         policy.evaluateTick(
-          isPlaying: true,
           isBuffering: true,
           userPaused: false,
           isCushioning: false,
@@ -152,7 +167,6 @@ void main() {
       );
       expect(
         policy.evaluateTick(
-          isPlaying: true,
           isBuffering: true,
           userPaused: false,
           isCushioning: false,
@@ -169,7 +183,6 @@ void main() {
 
       expect(
         policy.evaluateTick(
-          isPlaying: true,
           isBuffering: true,
           userPaused: false,
           isCushioning: false,
@@ -181,7 +194,6 @@ void main() {
       // Stops buffering at t+1.0s
       expect(
         policy.evaluateTick(
-          isPlaying: true,
           isBuffering: false,
           userPaused: false,
           isCushioning: false,
@@ -193,7 +205,6 @@ void main() {
       // Starts buffering again at t+1.2s; at t+2.0s only 0.8s elapsed -> false.
       expect(
         policy.evaluateTick(
-          isPlaying: true,
           isBuffering: true,
           userPaused: false,
           isCushioning: false,
@@ -204,7 +215,6 @@ void main() {
       );
       expect(
         policy.evaluateTick(
-          isPlaying: true,
           isBuffering: true,
           userPaused: false,
           isCushioning: false,

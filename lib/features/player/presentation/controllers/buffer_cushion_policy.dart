@@ -19,15 +19,13 @@ class BufferCushionPolicy {
   DateTime? _lastRebufferCompletedAt;
 
   bool evaluateTick({
-    required bool isPlaying,
     required bool isBuffering,
     required bool userPaused,
     required bool isCushioning,
     required int cachedAheadSegments,
     required DateTime now,
   }) {
-    if (!isPlaying ||
-        !isBuffering ||
+    if (!isBuffering ||
         userPaused ||
         isCushioning ||
         cachedAheadSegments >= 1) {

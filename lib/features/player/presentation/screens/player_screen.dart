@@ -65,6 +65,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   String? _error;
   Timer? _hideTimer;
   Timer? _seekDebounceTimer;
+  Timer? _rebufferSampleTimer;
   Duration? _pendingSeekTarget;
   final FocusNode _rootFocusNode = FocusNode(debugLabel: 'player_root');
   final FocusNode _playFocusNode = FocusNode(debugLabel: 'player_play_btn');
@@ -86,6 +87,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     WidgetsBinding.instance.removeObserver(this);
     _hideTimer?.cancel();
     _seekDebounceTimer?.cancel();
+    _rebufferSampleTimer?.cancel();
     _videoController?.removeListener(_onVideoTick);
     _videoController?.dispose();
     unawaited(_hlsProxy?.dispose());
@@ -179,6 +181,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   Future<void> _releaseCurrentController() async {
     _seekDebounceTimer?.cancel();
+    _rebufferSampleTimer?.cancel();
+    _rebufferSampleTimer = null;
     _pendingSeekTarget = null;
     _bufferPolicy.reset();
     _isCushioning = false;
@@ -292,12 +296,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
             _bufferingMessage = null;
           });
         }
-        if (!mounted ||
-            _exiting ||
-            _userPaused ||
-            _videoController != controller) {
-          return;
-        }
+      }
+
+      if (!mounted ||
+          _exiting ||
+          _userPaused ||
+          _videoController != controller) {
+        return;
       }
 
       await controller.play();
@@ -359,26 +364,61 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     final dur = controller.value.duration.inMilliseconds / 1000.0;
     _recoveryPolicy.recordProgress(pos);
     _progressSync?.onProgress(currentTime: pos, duration: dur);
-    final proxy = _hlsProxy;
-    if (proxy != null &&
-        !_loading &&
-        !_handlingPlaybackError &&
-        _bufferPolicy.evaluateTick(
-          isPlaying: controller.value.isPlaying,
-          isBuffering: controller.value.isBuffering,
-          userPaused: _userPaused,
-          isCushioning: _isCushioning,
-          cachedAheadSegments: proxy.cachedAheadSegments,
-          now: DateTime.now(),
-        )) {
-      unawaited(_runRebufferHysteresis(controller, proxy));
-    }
+    _evaluateRebufferHysteresis(controller);
     if (_showControls &&
         controller.value.isPlaying &&
         (_hideTimer == null || !_hideTimer!.isActive)) {
       _scheduleControlsHide(forceSchedule: true);
     }
     if (mounted) setState(() {});
+  }
+
+  void _evaluateRebufferHysteresis(VideoPlayerController controller) {
+    final proxy = _hlsProxy;
+    if (proxy == null ||
+        _loading ||
+        _handlingPlaybackError ||
+        _error != null ||
+        _exiting ||
+        _userPaused ||
+        _isCushioning ||
+        !controller.value.isInitialized) {
+      _rebufferSampleTimer?.cancel();
+      _rebufferSampleTimer = null;
+      return;
+    }
+
+    final shouldTrigger = _bufferPolicy.evaluateTick(
+      isBuffering: controller.value.isBuffering,
+      userPaused: _userPaused,
+      isCushioning: _isCushioning,
+      cachedAheadSegments: proxy.cachedAheadSegments,
+      now: DateTime.now(),
+    );
+
+    if (shouldTrigger) {
+      _rebufferSampleTimer?.cancel();
+      _rebufferSampleTimer = null;
+      unawaited(_runRebufferHysteresis(controller, proxy));
+      return;
+    }
+
+    if (controller.value.isBuffering && proxy.cachedAheadSegments < 1) {
+      _rebufferSampleTimer ??= Timer.periodic(
+        const Duration(milliseconds: 500),
+        (_) {
+          if (!mounted || _videoController != controller) {
+            _rebufferSampleTimer?.cancel();
+            _rebufferSampleTimer = null;
+            return;
+          }
+          _evaluateRebufferHysteresis(controller);
+        },
+      );
+    } else {
+      _rebufferSampleTimer?.cancel();
+      _rebufferSampleTimer = null;
+    }
   }
 
   Future<void> _runRebufferHysteresis(
@@ -415,6 +455,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         !_exiting &&
         !_userPaused &&
         !_handlingPlaybackError &&
+        _error == null &&
         _videoController == controller) {
       await controller.play();
     }
@@ -623,8 +664,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _commitPendingSeek();
     final controller = _videoController;
     if (controller == null) return;
-    if (controller.value.isPlaying || _isCushioning) {
+    final shouldPause =
+        controller.value.isPlaying || (_isCushioning && !_userPaused);
+    if (shouldPause) {
       _userPaused = true;
+      _rebufferSampleTimer?.cancel();
+      _rebufferSampleTimer = null;
       controller.pause();
       _flushProgress();
       _hideTimer?.cancel();
@@ -635,7 +680,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       }
     } else {
       _userPaused = false;
-      controller.play();
+      if (!_isCushioning) {
+        controller.play();
+      }
       _revealControls(forceSchedule: true);
     }
   }
@@ -775,7 +822,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.mediaPause &&
-        (_videoController?.value.isPlaying ?? false)) {
+        ((_videoController?.value.isPlaying ?? false) ||
+            (_isCushioning && !_userPaused))) {
       _togglePlay();
       return KeyEventResult.handled;
     }

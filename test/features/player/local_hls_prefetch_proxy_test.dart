@@ -1181,8 +1181,12 @@ video.m3u8
     );
     expect(localUri, isNotNull);
 
-    // Wait enough for attempt 1 to stall (120ms) and attempt 2 to succeed.
+    // Wait enough for background prefetch attempt 1 to stall (120ms) and retry attempt 2 to cache seg0.
     await Future<void>.delayed(const Duration(milliseconds: 350));
+
+    // Background prefetch itself must have retried and cached seg0 BEFORE any client request.
+    expect(seg0Attempts, 2);
+    expect(proxy.cachedAheadSegments, 1);
 
     final client = HttpClient();
     addTearDown(() => client.close(force: true));
@@ -1193,6 +1197,7 @@ video.m3u8
     );
     expect(status, HttpStatus.ok);
     expect(body, 'RECOVERED-SEG0');
+    // Served from cache -> still 2 attempts total.
     expect(seg0Attempts, 2);
   });
 
@@ -1464,5 +1469,57 @@ video.m3u8
     expect(sw.elapsedMilliseconds, lessThan(1000));
     expect(proxy.cachedAheadSegments, 2);
     expect(proxy.cachedAheadSeconds, 8.0);
+  });
+
+  test('never evicts immediate N+1 segments when distant prefetches exceed maxCacheBytes', () async {
+    final hitCounts = <String, int>{};
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => upstream.close(force: true));
+
+    upstream.listen((req) async {
+      final path = req.uri.path;
+      hitCounts[path] = (hitCounts[path] ?? 0) + 1;
+      if (path == '/media.m3u8') {
+        final buf = StringBuffer('#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n');
+        for (var i = 0; i < 8; i++) {
+          buf.writeln('#EXTINF:4.0,');
+          buf.writeln('/seg$i.ts');
+        }
+        buf.writeln('#EXT-X-ENDLIST');
+        req.response.write(buf.toString());
+      } else if (path.startsWith('/seg')) {
+        // Each segment is 100 bytes; maxCacheBytes is 250 bytes (fits 2 segments max).
+        req.response.add(List<int>.filled(100, 65));
+      } else {
+        req.response.statusCode = HttpStatus.notFound;
+      }
+      await req.response.close();
+    });
+
+    final proxy = LocalHlsPrefetchProxy(
+      prefetchAhead: 6,
+      maxCacheBytes: 250,
+      maxConcurrentPrefetches: 2,
+    );
+    addTearDown(proxy.dispose);
+
+    await proxy.start(
+      manifestUri: Uri.parse('http://127.0.0.1:${upstream.port}/media.m3u8'),
+    );
+
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+
+    // Immediate segments seg0 and seg1 must remain cached instead of being evicted by seg4/seg5.
+    expect(proxy.cachedAheadSegments, greaterThanOrEqualTo(2));
+    expect(proxy.cachedBytes, lessThanOrEqualTo(250));
+
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+    final (s0Status, _) = await _getText(
+      client,
+      Uri.parse('http://127.0.0.1:${proxy.port}/seg/0/0.ts'),
+    );
+    expect(s0Status, HttpStatus.ok);
+    expect(hitCounts['/seg0.ts'], 1);
   });
 }
