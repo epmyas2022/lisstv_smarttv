@@ -45,6 +45,36 @@ class _RouterRefreshNotifier extends ChangeNotifier {
   void trigger() => notifyListeners();
 }
 
+CustomTransitionPage<void> _cinemaPage(
+  GoRouterState state,
+  Widget child, {
+  bool subtleScale = false,
+}) {
+  return CustomTransitionPage<void>(
+    key: state.pageKey,
+    child: child,
+    transitionDuration: const Duration(milliseconds: 220),
+    reverseTransitionDuration: const Duration(milliseconds: 180),
+    transitionsBuilder: (context, animation, secondaryAnimation, child) {
+      final curved = CurvedAnimation(
+        parent: animation,
+        curve: Curves.easeOutCubic,
+        reverseCurve: Curves.easeInCubic,
+      );
+      if (!subtleScale) {
+        return FadeTransition(opacity: curved, child: child);
+      }
+      return FadeTransition(
+        opacity: curved,
+        child: ScaleTransition(
+          scale: Tween<double>(begin: 0.985, end: 1.0).animate(curved),
+          child: child,
+        ),
+      );
+    },
+  );
+}
+
 final appRouterProvider = Provider<GoRouter>((ref) {
   final refreshNotifier = _RouterRefreshNotifier();
   ref.listen(authControllerProvider, (_, _) => refreshNotifier.trigger());
@@ -100,18 +130,50 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       ),
       GoRoute(
         path: AppRoutes.home,
-        builder: (context, state) {
+        pageBuilder: (context, state) {
           final filter = state.uri.queryParameters['filter'];
-          return HomeScreen(
-            filter: filter,
-            onNavigateFilter: (nextFilter) {
-              if (nextFilter == null || nextFilter.isEmpty) {
-                context.go(AppRoutes.home);
-              } else {
-                context.go('${AppRoutes.home}?filter=$nextFilter');
-              }
-            },
-            onOpenMyList: () => context.go(AppRoutes.myList),
+          return _cinemaPage(
+            state,
+            HomeScreen(
+              filter: filter,
+              onNavigateFilter: (nextFilter) {
+                if (nextFilter == null || nextFilter.isEmpty) {
+                  context.go(AppRoutes.home);
+                } else {
+                  context.go('${AppRoutes.home}?filter=$nextFilter');
+                }
+              },
+              onOpenMyList: () => context.go(AppRoutes.myList),
+              onOpenSearch: () => context.go(AppRoutes.search),
+              onOpenProfile: () => context.push(AppRoutes.profile),
+              onOpenDetail: (link, provider) => context.push(
+                Uri(
+                  path: AppRoutes.detail,
+                  queryParameters: {
+                    'link': link,
+                    if (provider != null && provider.isNotEmpty)
+                      'provider': provider,
+                  },
+                ).toString(),
+              ),
+              onPlayItem: (item) => context.push(
+                AppRoutes.player,
+                extra: PlayerRouteArgs(
+                  request: PlaybackRequest.fromContinueWatching(item),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+      GoRoute(
+        path: AppRoutes.myList,
+        pageBuilder: (context, state) => _cinemaPage(
+          state,
+          MyListScreen(
+            onNavigateFilter: (f) => context.go(
+              f == null ? AppRoutes.home : '${AppRoutes.home}?filter=$f',
+            ),
             onOpenSearch: () => context.go(AppRoutes.search),
             onOpenProfile: () => context.push(AppRoutes.profile),
             onOpenDetail: (link, provider) => context.push(
@@ -124,84 +186,69 @@ final appRouterProvider = Provider<GoRouter>((ref) {
                 },
               ).toString(),
             ),
-            onPlayItem: (item) => context.push(
-              AppRoutes.player,
-              extra: PlayerRouteArgs(
-                request: PlaybackRequest.fromContinueWatching(item),
-              ),
-            ),
-          );
-        },
-      ),
-      GoRoute(
-        path: AppRoutes.myList,
-        builder: (context, _) => MyListScreen(
-          onNavigateFilter: (f) => context.go(
-            f == null ? AppRoutes.home : '${AppRoutes.home}?filter=$f',
-          ),
-          onOpenSearch: () => context.go(AppRoutes.search),
-          onOpenProfile: () => context.push(AppRoutes.profile),
-          onOpenDetail: (link, provider) => context.push(
-            Uri(
-              path: AppRoutes.detail,
-              queryParameters: {
-                'link': link,
-                if (provider != null && provider.isNotEmpty)
-                  'provider': provider,
-              },
-            ).toString(),
           ),
         ),
       ),
       GoRoute(
         path: AppRoutes.search,
-        builder: (context, _) => SearchScreen(
-          onNavigateFilter: (f) => context.go(
-            f == null ? AppRoutes.home : '${AppRoutes.home}?filter=$f',
-          ),
-          onOpenMyList: () => context.go(AppRoutes.myList),
-          onOpenProfile: () => context.push(AppRoutes.profile),
-          onOpenDetail: (link, provider) => context.push(
-            Uri(
-              path: AppRoutes.detail,
-              queryParameters: {
-                'link': link,
-                if (provider != null && provider.isNotEmpty)
-                  'provider': provider,
-              },
-            ).toString(),
+        pageBuilder: (context, state) => _cinemaPage(
+          state,
+          SearchScreen(
+            onNavigateFilter: (f) => context.go(
+              f == null ? AppRoutes.home : '${AppRoutes.home}?filter=$f',
+            ),
+            onOpenMyList: () => context.go(AppRoutes.myList),
+            onOpenProfile: () => context.push(AppRoutes.profile),
+            onOpenDetail: (link, provider) => context.push(
+              Uri(
+                path: AppRoutes.detail,
+                queryParameters: {
+                  'link': link,
+                  if (provider != null && provider.isNotEmpty)
+                    'provider': provider,
+                },
+              ).toString(),
+            ),
           ),
         ),
       ),
       GoRoute(
         path: AppRoutes.profile,
-        builder: (context, _) => ProfileScreen(
-          onBack: () =>
-              context.canPop() ? context.pop() : context.go(AppRoutes.home),
+        pageBuilder: (context, state) => _cinemaPage(
+          state,
+          ProfileScreen(
+            onBack: () =>
+                context.canPop() ? context.pop() : context.go(AppRoutes.home),
+          ),
+          subtleScale: true,
         ),
       ),
       GoRoute(
         path: AppRoutes.detail,
-        builder: (context, state) {
+        pageBuilder: (context, state) {
           final link = state.uri.queryParameters['link'] ?? '';
           final provider = state.uri.queryParameters['provider'];
-          return DetailScreen(
-            link: link,
-            provider: provider,
-            onBack: () =>
-                context.canPop() ? context.pop() : context.go(AppRoutes.home),
-            onPlay: (item) => context.push(
-              AppRoutes.player,
-              extra: PlayerRouteArgs(
-                request: PlaybackRequest.fromContinueWatching(item),
+          return _cinemaPage(
+            state,
+            DetailScreen(
+              link: link,
+              provider: provider,
+              onBack: () =>
+                  context.canPop() ? context.pop() : context.go(AppRoutes.home),
+              onPlay: (item) => context.push(
+                AppRoutes.player,
+                extra: PlayerRouteArgs(
+                  request: PlaybackRequest.fromContinueWatching(item),
+                ),
               ),
             ),
+            subtleScale: true,
           );
         },
       ),
       GoRoute(
         path: AppRoutes.player,
-        builder: (context, state) {
+        pageBuilder: (context, state) {
           final extra = state.extra;
           final args = extra is PlayerRouteArgs
               ? extra
@@ -209,12 +256,15 @@ final appRouterProvider = Provider<GoRouter>((ref) {
                   request: PlaybackRequest.fromDeepLink(state.uri),
                   needsHydration: true,
                 );
-          return PlayerScreen(
-            key: ValueKey(args.request.normalizedLink),
-            request: args.request,
-            needsHydration: args.needsHydration,
-            onBack: () =>
-                context.canPop() ? context.pop() : context.go(AppRoutes.home),
+          return _cinemaPage(
+            state,
+            PlayerScreen(
+              key: ValueKey(args.request.normalizedLink),
+              request: args.request,
+              needsHydration: args.needsHydration,
+              onBack: () =>
+                  context.canPop() ? context.pop() : context.go(AppRoutes.home),
+            ),
           );
         },
       ),

@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lisstv_smarttv/app/config/app_config.dart';
 import 'package:lisstv_smarttv/app/theme/app_colors.dart';
+import 'package:lisstv_smarttv/core/utils/media_formatters.dart';
 import 'package:lisstv_smarttv/core/widgets/feedback/app_error_view.dart';
 import 'package:lisstv_smarttv/features/detail/domain/entities/episode.dart';
 import 'package:lisstv_smarttv/features/detail/domain/entities/media_detail.dart';
@@ -11,6 +12,7 @@ import 'package:lisstv_smarttv/features/detail/presentation/widgets/detail_skele
 import 'package:lisstv_smarttv/features/detail/presentation/widgets/episode_row_tile.dart';
 import 'package:lisstv_smarttv/features/detail/presentation/widgets/season_selector.dart';
 import 'package:lisstv_smarttv/features/home/domain/entities/continue_watching_item.dart';
+import 'package:lisstv_smarttv/features/home/presentation/controllers/continue_watching_controller.dart';
 import 'package:lisstv_smarttv/features/my_list/domain/entities/favorite_item.dart';
 import 'package:lisstv_smarttv/features/my_list/presentation/controllers/favorites_controller.dart';
 
@@ -52,7 +54,12 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
     }
   }
 
-  void _playEpisode(MediaDetail detail, Episode ep) {
+  void _playEpisode(
+    MediaDetail detail,
+    Episode ep, {
+    double startTime = 0,
+    double duration = 0,
+  }) {
     final epProvider = (ep.context?['provider'] as String?) ?? detail.provider;
     final next = buildNextEpisodeChain(
       seriesTitle: detail.title,
@@ -67,8 +74,8 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
         image: ep.image.isNotEmpty ? ep.image : detail.image,
         backgroundImage: detail.backgroundImage,
         link: ep.link,
-        currentTime: 0,
-        duration: 0,
+        currentTime: startTime,
+        duration: duration,
         provider: epProvider,
         context: ep.context,
         next: next,
@@ -76,7 +83,71 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
     );
   }
 
-  void _playPrimary(MediaDetail detail) {
+  ({
+    ContinueWatchingItem item,
+    String? seasonNumber,
+    Episode? episode,
+  })? _findResumeMatch(
+    MediaDetail detail,
+    List<ContinueWatchingItem> continueItems,
+  ) {
+    if (continueItems.isEmpty) return null;
+    if (detail.isSerie && detail.seasons.isNotEmpty) {
+      for (final item in continueItems) {
+        if (item.currentTime <= 10) continue;
+        for (final season in detail.seasons) {
+          for (final ep in season.episodes) {
+            if (ep.link == item.normalizedLink) {
+              return (
+                item: item,
+                seasonNumber: season.season,
+                episode: ep,
+              );
+            }
+          }
+        }
+      }
+      return null;
+    }
+
+    for (final item in continueItems) {
+      if (item.currentTime > 10 && item.normalizedLink == detail.link) {
+        return (item: item, seasonNumber: null, episode: null);
+      }
+    }
+    return null;
+  }
+
+  void _playPrimary(
+    MediaDetail detail,
+    List<ContinueWatchingItem> continueItems,
+  ) {
+    final resume = _findResumeMatch(detail, continueItems);
+    if (resume != null) {
+      if (resume.episode != null) {
+        _playEpisode(
+          detail,
+          resume.episode!,
+          startTime: resume.item.currentTime,
+          duration: resume.item.duration,
+        );
+        return;
+      }
+      widget.onPlay(
+        ContinueWatchingItem(
+          title: detail.title,
+          image: detail.image,
+          backgroundImage: detail.backgroundImage,
+          link: detail.link,
+          currentTime: resume.item.currentTime,
+          duration: resume.item.duration,
+          provider: detail.provider,
+          context: detail.context,
+        ),
+      );
+      return;
+    }
+
     if (detail.isSerie && detail.seasons.isNotEmpty) {
       final firstSeason = detail.seasons.first;
       if (firstSeason.episodes.isNotEmpty) {
@@ -103,6 +174,8 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
     final query = DetailQuery(link: widget.link, provider: widget.provider);
     final detailAsync = ref.watch(detailControllerProvider(query));
     final favs = ref.watch(favoritesControllerProvider).valueOrNull ?? const [];
+    final continueItems =
+        ref.watch(continueWatchingControllerProvider).valueOrNull ?? const [];
 
     return Scaffold(
       backgroundColor: AppColors.background,
@@ -114,11 +187,34 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
         ),
         data: (detail) {
           final isFav = favs.any((f) => f.normalizedLink == detail.link);
+          final resume = _findResumeMatch(detail, continueItems);
           final activeSeasonKey = _selectedSeason ??
+              resume?.seasonNumber ??
               (detail.seasons.isNotEmpty ? detail.seasons.first.season : null);
           final currentSeason = detail.seasons
               .where((s) => s.season == activeSeasonKey)
               .firstOrNull;
+          final progressByLink = <String, ContinueWatchingItem>{
+            for (final item in continueItems) item.normalizedLink: item,
+          };
+
+          String? primaryPlayLabel;
+          double? resumeProgress;
+          String? resumeRemainingLabel;
+          if (resume != null) {
+            if (resume.episode != null && resume.seasonNumber != null) {
+              primaryPlayLabel =
+                  'Continuar T${resume.seasonNumber} · E${resume.episode!.numberEpisode}';
+            } else {
+              primaryPlayLabel =
+                  'Reanudar · ${MediaFormatters.formatTime(resume.item.currentTime)}';
+            }
+            resumeProgress = resume.item.progress;
+            final rem = resume.item.duration - resume.item.currentTime;
+            if (rem > 0) {
+              resumeRemainingLabel = MediaFormatters.formatRemaining(rem);
+            }
+          }
 
           return CustomScrollView(
             controller: _scrollController,
@@ -127,8 +223,11 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
                 child: DetailHeroBackdrop(
                   detail: detail,
                   isFavorite: isFav,
+                  playLabel: primaryPlayLabel,
+                  resumeProgress: resumeProgress,
+                  resumeRemainingLabel: resumeRemainingLabel,
                   onActionFocused: _scrollToTop,
-                  onPlay: () => _playPrimary(detail),
+                  onPlay: () => _playPrimary(detail, continueItems),
                   onToggleFavorite: () => ref
                       .read(favoritesControllerProvider.notifier)
                       .toggleFavorite(
@@ -228,11 +327,18 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
                     separatorBuilder: (_, _) => const SizedBox(height: 14),
                     itemBuilder: (_, index) {
                       final ep = currentSeason!.episodes[index];
+                      final epProgress = progressByLink[ep.link];
                       return EpisodeRowTile(
                         episode: ep,
                         seasonNumber: activeSeasonKey,
                         fallbackImage: detail.backgroundImage ?? detail.image,
-                        onSelect: () => _playEpisode(detail, ep),
+                        progress: epProgress?.progress ?? 0,
+                        onSelect: () => _playEpisode(
+                          detail,
+                          ep,
+                          startTime: epProgress?.currentTime ?? 0,
+                          duration: epProgress?.duration ?? 0,
+                        ),
                       );
                     },
                   ),

@@ -12,12 +12,14 @@ class EpisodeRowTile extends StatefulWidget {
     required this.onSelect,
     this.seasonNumber,
     this.fallbackImage,
+    this.progress = 0,
   });
 
   final Episode episode;
   final VoidCallback onSelect;
   final String? seasonNumber;
   final String? fallbackImage;
+  final double progress;
 
   @override
   State<EpisodeRowTile> createState() => _EpisodeRowTileState();
@@ -162,6 +164,26 @@ class _EpisodeRowTileState extends State<EpisodeRowTile> {
                         ),
                       ),
                     ),
+                    if (widget.progress > 0)
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        child: SizedBox(
+                          height: 4,
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              const ColoredBox(color: Color(0x55000000)),
+                              FractionallySizedBox(
+                                alignment: Alignment.centerLeft,
+                                widthFactor: widget.progress.clamp(0.0, 1.0),
+                                child: const ColoredBox(color: AppColors.brand),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                   ],
                 ),
               ),
@@ -189,6 +211,31 @@ class _EpisodeRowTileState extends State<EpisodeRowTile> {
                         ),
                       ),
                       const SizedBox(width: 12),
+                      if (widget.progress > 0) ...[
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.brand.withValues(alpha: 0.25),
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(
+                              color: AppColors.brand.withValues(alpha: 0.6),
+                            ),
+                          ),
+                          child: const Text(
+                            'EN CURSO',
+                            style: TextStyle(
+                              color: AppColors.brand,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.5,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
                       Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 10,

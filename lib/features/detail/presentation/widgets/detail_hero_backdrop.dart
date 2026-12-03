@@ -16,6 +16,9 @@ class DetailHeroBackdrop extends StatelessWidget {
     required this.onPlay,
     required this.onToggleFavorite,
     required this.onBack,
+    this.playLabel,
+    this.resumeProgress,
+    this.resumeRemainingLabel,
     this.onActionFocused,
   });
 
@@ -24,6 +27,9 @@ class DetailHeroBackdrop extends StatelessWidget {
   final VoidCallback onPlay;
   final VoidCallback onToggleFavorite;
   final VoidCallback onBack;
+  final String? playLabel;
+  final double? resumeProgress;
+  final String? resumeRemainingLabel;
   final VoidCallback? onActionFocused;
 
   @override
@@ -165,12 +171,54 @@ class DetailHeroBackdrop extends StatelessWidget {
                             ),
                       ),
                     ],
-                    const SizedBox(height: 24),
+                    if (resumeProgress != null && resumeProgress! > 0) ...[
+                      const SizedBox(height: 18),
+                      SizedBox(
+                        width: 340,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(99),
+                              child: SizedBox(
+                                height: 4,
+                                child: Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    const ColoredBox(color: Color(0x38FFFFFF)),
+                                    FractionallySizedBox(
+                                      alignment: Alignment.centerLeft,
+                                      widthFactor:
+                                          resumeProgress!.clamp(0.0, 1.0),
+                                      child: const ColoredBox(
+                                        color: AppColors.brand,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            if (resumeRemainingLabel != null &&
+                                resumeRemainingLabel!.isNotEmpty) ...[
+                              const SizedBox(height: 6),
+                              Text(
+                                resumeRemainingLabel!,
+                                style: const TextStyle(
+                                  color: Color(0xCCFFFFFF),
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 22),
                     DetailActionBar(
                       isFavorite: isFavorite,
-                      playLabel: detail.isSerie
-                          ? 'Ver episodio 1'
-                          : 'Reproducir',
+                      playLabel: playLabel ??
+                          (detail.isSerie ? 'Ver episodio 1' : 'Reproducir'),
                       onPlay: onPlay,
                       onToggleFavorite: onToggleFavorite,
                       onBack: onBack,
