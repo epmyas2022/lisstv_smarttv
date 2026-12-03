@@ -476,12 +476,6 @@ class LocalHlsPrefetchProxy {
       return;
     }
 
-    if (segment == null) {
-      request.response.statusCode = HttpStatus.badGateway;
-      await request.response.close();
-      return;
-    }
-
     request.response.statusCode = HttpStatus.ok;
     request.response.headers.set(
       HttpHeaders.contentTypeHeader,

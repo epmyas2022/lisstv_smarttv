@@ -10,6 +10,7 @@ import 'package:lisstv_smarttv/features/home/presentation/controllers/continue_w
 import 'package:lisstv_smarttv/features/player/data/local_hls_prefetch_proxy.dart';
 import 'package:lisstv_smarttv/features/player/domain/entities/playback_request.dart';
 import 'package:lisstv_smarttv/features/player/domain/entities/stream_source.dart';
+import 'package:lisstv_smarttv/features/player/presentation/controllers/buffer_cushion_policy.dart';
 import 'package:lisstv_smarttv/features/player/presentation/controllers/playback_progress_sync.dart';
 import 'package:lisstv_smarttv/features/player/presentation/controllers/playback_recovery_policy.dart';
 import 'package:lisstv_smarttv/features/player/presentation/controllers/player_controller.dart';
@@ -49,10 +50,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   StreamSource? _streamSource;
   String? _activeUrl;
   final PlaybackRecoveryPolicy _recoveryPolicy = PlaybackRecoveryPolicy();
+  final BufferCushionPolicy _bufferPolicy = BufferCushionPolicy();
   bool _usingFallback = false;
   bool _loading = true;
   bool _showControls = true;
   bool _muted = false;
+  bool _userPaused = false;
+  bool _isCushioning = false;
+  String? _bufferingMessage;
   bool _hasFlushedOnExit = false;
   bool _exiting = false;
   bool _handlingPlaybackError = false;
@@ -105,12 +110,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     bool needsHydration = false,
   }) async {
     _recoveryPolicy.reset(initialPositionSeconds: request.startTime);
+    _bufferPolicy.reset();
     setState(() {
       _loading = true;
       _error = null;
       _usingFallback = false;
       _handlingPlaybackError = false;
       _didFocusNextBanner = false;
+      _userPaused = false;
+      _isCushioning = false;
+      _bufferingMessage = null;
     });
 
     try {
@@ -171,6 +180,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   Future<void> _releaseCurrentController() async {
     _seekDebounceTimer?.cancel();
     _pendingSeekTarget = null;
+    _bufferPolicy.reset();
+    _isCushioning = false;
+    _bufferingMessage = null;
     final oldProxy = _hlsProxy;
     _hlsProxy = null;
     final old = _videoController;
@@ -221,9 +233,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     if (isHls && useLocalProxy) {
       final proxy = LocalHlsPrefetchProxy(
         preferMaxQuality: true,
-        prefetchAhead: 6,
-        maxCachedSegments: 24,
-        maxCacheBytes: 64 * 1024 * 1024,
+        prefetchAhead: 10,
+        maxCachedSegments: 28,
+        maxCacheBytes: 80 * 1024 * 1024,
+        maxConcurrentPrefetches: 3,
       );
       final localUri = await proxy.start(
         manifestUri: playbackUri,
@@ -259,6 +272,34 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       }
       await controller.setVolume(_muted ? 0.0 : 1.0);
       controller.addListener(_onVideoTick);
+
+      final proxy = _hlsProxy;
+      if (proxy != null && !_exiting && !_userPaused) {
+        if (mounted) {
+          setState(() {
+            _isCushioning = true;
+            _bufferingMessage = 'Preparando reproducción fluida...';
+          });
+        }
+        await proxy.waitForBufferCushion(
+          minSegments: BufferCushionPolicy.startupMinSegments,
+          minSeconds: BufferCushionPolicy.startupMinSeconds,
+          maxWait: BufferCushionPolicy.startupMaxWait,
+        );
+        if (mounted) {
+          setState(() {
+            _isCushioning = false;
+            _bufferingMessage = null;
+          });
+        }
+        if (!mounted ||
+            _exiting ||
+            _userPaused ||
+            _videoController != controller) {
+          return;
+        }
+      }
+
       await controller.play();
       _scheduleControlsHide(forceSchedule: true);
       if (mounted) {
@@ -318,12 +359,65 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     final dur = controller.value.duration.inMilliseconds / 1000.0;
     _recoveryPolicy.recordProgress(pos);
     _progressSync?.onProgress(currentTime: pos, duration: dur);
+    final proxy = _hlsProxy;
+    if (proxy != null &&
+        !_loading &&
+        !_handlingPlaybackError &&
+        _bufferPolicy.evaluateTick(
+          isPlaying: controller.value.isPlaying,
+          isBuffering: controller.value.isBuffering,
+          userPaused: _userPaused,
+          isCushioning: _isCushioning,
+          cachedAheadSegments: proxy.cachedAheadSegments,
+          now: DateTime.now(),
+        )) {
+      unawaited(_runRebufferHysteresis(controller, proxy));
+    }
     if (_showControls &&
         controller.value.isPlaying &&
         (_hideTimer == null || !_hideTimer!.isActive)) {
       _scheduleControlsHide(forceSchedule: true);
     }
     if (mounted) setState(() {});
+  }
+
+  Future<void> _runRebufferHysteresis(
+    VideoPlayerController controller,
+    LocalHlsPrefetchProxy proxy,
+  ) async {
+    if (_isCushioning || _exiting || _userPaused) return;
+    if (mounted) {
+      setState(() {
+        _isCushioning = true;
+        _bufferingMessage = 'Cargando buffer...';
+      });
+    }
+    try {
+      await controller.pause();
+      await proxy.waitForBufferCushion(
+        minSegments: BufferCushionPolicy.rebufferMinSegments,
+        minSeconds: BufferCushionPolicy.rebufferMinSeconds,
+        maxWait: BufferCushionPolicy.rebufferMaxWait,
+      );
+    } catch (_) {
+      // Ignore transient pause/wait errors; resume check below guards state.
+    } finally {
+      _bufferPolicy.markRebufferCompleted(DateTime.now());
+      if (mounted) {
+        setState(() {
+          _isCushioning = false;
+          _bufferingMessage = null;
+        });
+      }
+    }
+
+    if (mounted &&
+        !_exiting &&
+        !_userPaused &&
+        !_handlingPlaybackError &&
+        _videoController == controller) {
+      await controller.play();
+    }
   }
 
   Future<void> _handleRuntimeError() async {
@@ -529,7 +623,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _commitPendingSeek();
     final controller = _videoController;
     if (controller == null) return;
-    if (controller.value.isPlaying) {
+    if (controller.value.isPlaying || _isCushioning) {
+      _userPaused = true;
       controller.pause();
       _flushProgress();
       _hideTimer?.cancel();
@@ -539,6 +634,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         _focusPlayButton();
       }
     } else {
+      _userPaused = false;
       controller.play();
       _revealControls(forceSchedule: true);
     }
@@ -806,15 +902,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                   onBack: widget.onBack,
                 )
               else if (_loading || !initialized)
-                const Center(
+                Center(
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      CircularProgressIndicator(color: AppColors.brand),
-                      SizedBox(height: 16),
+                      const CircularProgressIndicator(color: AppColors.brand),
+                      const SizedBox(height: 16),
                       Text(
-                        'Cargando reproducción...',
-                        style: TextStyle(
+                        _bufferingMessage ?? 'Cargando reproducción...',
+                        style: const TextStyle(
                           color: AppColors.textPrimary,
                           fontSize: 16,
                           fontWeight: FontWeight.w600,
@@ -830,6 +926,31 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                         ? controller.value.aspectRatio
                         : 16 / 9,
                     child: VideoPlayer(controller),
+                  ),
+                ),
+              if (!_loading && _error == null && initialized && _isCushioning)
+                IgnorePointer(
+                  child: ColoredBox(
+                    color: const Color(0x88000000),
+                    child: Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const CircularProgressIndicator(
+                            color: AppColors.brand,
+                          ),
+                          const SizedBox(height: 16),
+                          Text(
+                            _bufferingMessage ?? 'Cargando buffer...',
+                            style: const TextStyle(
+                              color: AppColors.textPrimary,
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
               if (!_loading && _error == null && initialized)
