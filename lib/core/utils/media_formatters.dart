@@ -52,4 +52,13 @@ class MediaFormatters {
     final rem = minutes % 60;
     return rem > 0 ? '${hours}h ${rem}m restantes' : '${hours}h restantes';
   }
+
+  static String formatEndsAt(double remainingSeconds, {DateTime? now}) {
+    if (!remainingSeconds.isFinite || remainingSeconds <= 0) return '';
+    final end = (now ?? DateTime.now())
+        .add(Duration(seconds: remainingSeconds.round()));
+    final hh = end.hour.toString().padLeft(2, '0');
+    final mm = end.minute.toString().padLeft(2, '0');
+    return 'Termina a las $hh:$mm';
+  }
 }

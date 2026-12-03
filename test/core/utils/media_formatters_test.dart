@@ -23,5 +23,19 @@ void main() {
       expect(MediaFormatters.formatRemaining(1200), '20 min restantes');
       expect(MediaFormatters.formatRemaining(3700), '1h 2m restantes');
     });
+
+    test('formats estimated finish clock time', () {
+      final base = DateTime(2026, 12, 2, 21, 15, 0);
+      expect(
+        MediaFormatters.formatEndsAt(1800, now: base),
+        'Termina a las 21:45',
+      );
+      expect(
+        MediaFormatters.formatEndsAt(10800, now: base),
+        'Termina a las 00:15',
+      );
+      expect(MediaFormatters.formatEndsAt(0, now: base), '');
+      expect(MediaFormatters.formatEndsAt(-10, now: base), '');
+    });
   });
 }

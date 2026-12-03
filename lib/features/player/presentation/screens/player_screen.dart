@@ -6,6 +6,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lisstv_smarttv/app/config/app_config.dart';
 import 'package:lisstv_smarttv/app/theme/app_colors.dart';
 import 'package:lisstv_smarttv/core/error/app_failure.dart';
+import 'package:lisstv_smarttv/core/utils/media_formatters.dart';
+import 'package:lisstv_smarttv/features/detail/domain/entities/episode.dart';
+import 'package:lisstv_smarttv/features/detail/domain/entities/media_detail.dart';
+import 'package:lisstv_smarttv/features/detail/presentation/controllers/detail_controller.dart';
 import 'package:lisstv_smarttv/features/home/presentation/controllers/continue_watching_controller.dart';
 import 'package:lisstv_smarttv/features/player/data/local_hls_prefetch_proxy.dart';
 import 'package:lisstv_smarttv/features/player/domain/entities/playback_request.dart';
@@ -16,7 +20,9 @@ import 'package:lisstv_smarttv/features/player/presentation/controllers/playback
 import 'package:lisstv_smarttv/features/player/presentation/controllers/player_controller.dart';
 import 'package:lisstv_smarttv/features/player/presentation/widgets/next_episode_banner.dart';
 import 'package:lisstv_smarttv/features/player/presentation/widgets/player_controls_overlay.dart';
+import 'package:lisstv_smarttv/features/player/presentation/widgets/player_episodes_drawer.dart';
 import 'package:lisstv_smarttv/features/player/presentation/widgets/player_error_overlay.dart';
+import 'package:lisstv_smarttv/features/player/presentation/widgets/seek_feedback_badge.dart';
 import 'package:lisstv_smarttv/platform/tv_launcher/tv_launcher_providers.dart';
 import 'package:video_player/video_player.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
@@ -42,6 +48,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   static const _seekStepSeconds = 10;
   static const _controlsHideDuration = Duration(milliseconds: 2800);
   static const _seekDebounceDuration = Duration(milliseconds: 250);
+  static const _seekFeedbackDuration = Duration(milliseconds: 950);
+  static const _autoPlayTriggerRemainingSeconds = 15.0;
+  static const _autoPlayCountdownTotal = 10;
 
   VideoPlayerController? _videoController;
   LocalHlsPrefetchProxy? _hlsProxy;
@@ -65,8 +74,19 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   String? _error;
   Timer? _hideTimer;
   Timer? _seekDebounceTimer;
+  Timer? _seekFeedbackTimer;
   Timer? _rebufferSampleTimer;
+  Timer? _autoPlayTimer;
   Duration? _pendingSeekTarget;
+  int _seekFeedbackDelta = 0;
+  int? _autoPlayCountdown;
+  bool _autoPlayCancelled = false;
+  bool _showEpisodesDrawer = false;
+  bool _loadingEpisodes = false;
+  String? _episodesError;
+  MediaDetail? _cachedDetail;
+  String? _cachedDetailBaseLink;
+  bool _resumeAfterEpisodesDrawer = false;
   final FocusNode _rootFocusNode = FocusNode(debugLabel: 'player_root');
   final FocusNode _playFocusNode = FocusNode(debugLabel: 'player_play_btn');
   final FocusNode _retryFocusNode = FocusNode(debugLabel: 'player_retry_btn');
@@ -87,7 +107,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     WidgetsBinding.instance.removeObserver(this);
     _hideTimer?.cancel();
     _seekDebounceTimer?.cancel();
+    _seekFeedbackTimer?.cancel();
     _rebufferSampleTimer?.cancel();
+    _autoPlayTimer?.cancel();
     _videoController?.removeListener(_onVideoTick);
     _videoController?.dispose();
     unawaited(_hlsProxy?.dispose());
@@ -113,6 +135,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   }) async {
     _recoveryPolicy.reset(initialPositionSeconds: request.startTime);
     _bufferPolicy.reset();
+    _autoPlayTimer?.cancel();
+    _autoPlayTimer = null;
     setState(() {
       _loading = true;
       _error = null;
@@ -122,6 +146,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       _userPaused = false;
       _isCushioning = false;
       _bufferingMessage = null;
+      _autoPlayCountdown = null;
+      _autoPlayCancelled = false;
+      _showEpisodesDrawer = false;
+      _resumeAfterEpisodesDrawer = false;
     });
 
     try {
@@ -181,9 +209,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   Future<void> _releaseCurrentController() async {
     _seekDebounceTimer?.cancel();
+    _seekFeedbackTimer?.cancel();
     _rebufferSampleTimer?.cancel();
     _rebufferSampleTimer = null;
+    _autoPlayTimer?.cancel();
+    _autoPlayTimer = null;
+    _autoPlayCountdown = null;
     _pendingSeekTarget = null;
+    _seekFeedbackDelta = 0;
     _bufferPolicy.reset();
     _isCushioning = false;
     _bufferingMessage = null;
@@ -365,12 +398,236 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _recoveryPolicy.recordProgress(pos);
     _progressSync?.onProgress(currentTime: pos, duration: dur);
     _evaluateRebufferHysteresis(controller);
+    _evaluateAutoPlayCountdown(positionSeconds: pos, durationSeconds: dur);
     if (_showControls &&
         controller.value.isPlaying &&
         (_hideTimer == null || !_hideTimer!.isActive)) {
       _scheduleControlsHide(forceSchedule: true);
     }
     if (mounted) setState(() {});
+  }
+
+  void _evaluateAutoPlayCountdown({
+    required double positionSeconds,
+    required double durationSeconds,
+  }) {
+    if (_loading ||
+        _error != null ||
+        _exiting ||
+        _showEpisodesDrawer ||
+        _autoPlayCancelled ||
+        _activeRequest?.next == null ||
+        durationSeconds <= 0) {
+      return;
+    }
+
+    final remaining = durationSeconds - positionSeconds;
+    if (remaining <= _autoPlayTriggerRemainingSeconds) {
+      if (_autoPlayTimer == null) {
+        _startAutoPlayCountdown();
+      }
+    } else if (_autoPlayTimer != null &&
+        remaining > _autoPlayTriggerRemainingSeconds + 5.0) {
+      _autoPlayTimer?.cancel();
+      _autoPlayTimer = null;
+      _autoPlayCountdown = null;
+    }
+  }
+
+  void _startAutoPlayCountdown() {
+    _autoPlayTimer?.cancel();
+    _autoPlayCountdown = _autoPlayCountdownTotal;
+    _autoPlayTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted || _exiting || _autoPlayCancelled || _showEpisodesDrawer) {
+        timer.cancel();
+        _autoPlayTimer = null;
+        return;
+      }
+      final nextCount = (_autoPlayCountdown ?? 1) - 1;
+      if (nextCount <= 0) {
+        timer.cancel();
+        _autoPlayTimer = null;
+        setState(() => _autoPlayCountdown = null);
+        _playNextEpisode();
+        return;
+      }
+      setState(() => _autoPlayCountdown = nextCount);
+    });
+  }
+
+  void _cancelAutoPlay() {
+    _autoPlayTimer?.cancel();
+    _autoPlayTimer = null;
+    setState(() {
+      _autoPlayCancelled = true;
+      _autoPlayCountdown = null;
+    });
+  }
+
+  bool get _isSeries {
+    final req = _activeRequest ?? widget.request;
+    if (req.next != null) return true;
+    if (req.context?['season'] != null) return true;
+    return RegExp(r'#s\d+-e\d+', caseSensitive: false)
+        .hasMatch(req.normalizedLink);
+  }
+
+  double _computeBufferedSeconds(
+    VideoPlayerController? controller,
+    double positionSec,
+    double durationSec,
+  ) {
+    if (controller == null || !controller.value.isInitialized || durationSec <= 0) {
+      return 0.0;
+    }
+    var exoBuffered = 0.0;
+    for (final range in controller.value.buffered) {
+      final endSec = range.end.inMilliseconds / 1000.0;
+      if (endSec > exoBuffered) exoBuffered = endSec;
+    }
+    final proxyAhead = _hlsProxy?.cachedAheadSeconds ?? 0.0;
+    final proxyBuffered = positionSec + proxyAhead;
+    final combined = exoBuffered > proxyBuffered ? exoBuffered : proxyBuffered;
+    return combined.clamp(0.0, durationSec);
+  }
+
+  void _openEpisodesDrawer() {
+    if (!_isSeries || _showEpisodesDrawer) return;
+    _autoPlayTimer?.cancel();
+    _autoPlayTimer = null;
+    _hideTimer?.cancel();
+    final controller = _videoController;
+    _resumeAfterEpisodesDrawer = controller?.value.isPlaying ?? false;
+    if (_resumeAfterEpisodesDrawer) {
+      unawaited(controller?.pause());
+    }
+    setState(() {
+      _showEpisodesDrawer = true;
+      _showControls = false;
+      _autoPlayCountdown = null;
+    });
+
+    final baseLink =
+        (_activeRequest ?? widget.request).normalizedLink.split('#').first;
+    if (_cachedDetail == null || _cachedDetailBaseLink != baseLink) {
+      unawaited(_loadEpisodesForDrawer(baseLink));
+    }
+  }
+
+  Future<void> _loadEpisodesForDrawer(String baseLink) async {
+    setState(() {
+      _loadingEpisodes = true;
+      _episodesError = null;
+    });
+    final effectiveProvider = resolvePlaybackProvider(
+      primary: _activeRequest?.provider,
+      fallback: widget.request.provider,
+      primaryContext: _activeRequest?.context,
+      fallbackContext: widget.request.context,
+    );
+    try {
+      final detail = await ref
+          .read(detailRepositoryProvider)
+          .getDetail(baseLink, provider: effectiveProvider);
+      if (!mounted) return;
+      setState(() {
+        _cachedDetail = detail;
+        _cachedDetailBaseLink = baseLink;
+        _loadingEpisodes = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _loadingEpisodes = false;
+        _episodesError = 'No se pudieron cargar los episodios.';
+      });
+    }
+  }
+
+  void _closeEpisodesDrawer() {
+    if (!_showEpisodesDrawer) return;
+    final shouldResume =
+        _resumeAfterEpisodesDrawer && !_userPaused && !_exiting;
+    _resumeAfterEpisodesDrawer = false;
+    setState(() => _showEpisodesDrawer = false);
+    if (shouldResume) {
+      unawaited(_videoController?.play());
+    }
+    if (_rootFocusNode.canRequestFocus) {
+      _rootFocusNode.requestFocus();
+    }
+  }
+
+  void _selectEpisodeFromDrawer(Episode ep) {
+    final detail = _cachedDetail;
+    final baseReq = _activeRequest ?? widget.request;
+    if (ep.link == baseReq.normalizedLink) {
+      _closeEpisodesDrawer();
+      return;
+    }
+
+    final controller = _videoController;
+    final initialized = controller?.value.isInitialized ?? false;
+    final pos =
+        initialized ? controller!.value.position.inMilliseconds / 1000.0 : 0.0;
+    final dur =
+        initialized ? controller!.value.duration.inMilliseconds / 1000.0 : 0.0;
+    final sync = _progressSync;
+    final continueNotifier =
+        ref.read(continueWatchingControllerProvider.notifier);
+
+    if (initialized && sync != null) {
+      unawaited(
+        sync
+            .onProgress(currentTime: pos, duration: dur, force: true)
+            .then((_) => continueNotifier.refresh())
+            .catchError((_) {}),
+      );
+    }
+
+    final seriesTitle =
+        (detail != null && detail.title.isNotEmpty) ? detail.title : (baseReq.title?.split(' - ').first ?? '');
+    final epProvider = (ep.context?['provider'] as String?) ??
+        detail?.provider ??
+        baseReq.provider;
+    final nextChain = detail != null
+        ? buildNextEpisodeChain(
+            seriesTitle: seriesTitle,
+            seasons: detail.seasons,
+            current: ep,
+            provider: epProvider,
+            backgroundImage: detail.backgroundImage ?? baseReq.backgroundImage,
+          )
+        : null;
+    final mergedContext = <String, dynamic>{
+      ...?detail?.context,
+      ...?ep.context,
+    };
+
+    final nextRequest = PlaybackRequest(
+      link: ep.link,
+      title: seriesTitle.isNotEmpty ? '$seriesTitle - ${ep.title}' : ep.title,
+      image: ep.image.isNotEmpty ? ep.image : (detail?.image ?? baseReq.image),
+      backgroundImage: detail?.backgroundImage ?? baseReq.backgroundImage,
+      provider: epProvider,
+      context: mergedContext.isNotEmpty ? mergedContext : null,
+      startTime: 0,
+      next: nextChain,
+    );
+
+    _hideTimer?.cancel();
+    _resumeAfterEpisodesDrawer = false;
+    setState(() {
+      _showEpisodesDrawer = false;
+      _loading = true;
+      _error = null;
+    });
+    unawaited(
+      _releaseCurrentController().then((_) {
+        if (!mounted) return;
+        _loadSession(nextRequest, needsHydration: false);
+      }),
+    );
   }
 
   void _evaluateRebufferHysteresis(VideoPlayerController controller) {
@@ -707,8 +964,23 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     final clamped = target < Duration.zero
         ? Duration.zero
         : (target > controller.value.duration ? controller.value.duration : target);
-    setState(() => _pendingSeekTarget = clamped);
-    _revealControls();
+
+    final sameDirection = (_seekFeedbackDelta >= 0 && deltaSeconds >= 0) ||
+        (_seekFeedbackDelta <= 0 && deltaSeconds <= 0);
+    final nextDelta =
+        sameDirection ? _seekFeedbackDelta + deltaSeconds : deltaSeconds;
+
+    setState(() {
+      _pendingSeekTarget = clamped;
+      _seekFeedbackDelta = nextDelta;
+    });
+    _seekFeedbackTimer?.cancel();
+    _seekFeedbackTimer = Timer(_seekFeedbackDuration, () {
+      if (mounted) setState(() => _seekFeedbackDelta = 0);
+    });
+    if (_showControls) {
+      _scheduleControlsHide();
+    }
     _seekDebounceTimer?.cancel();
     _seekDebounceTimer = Timer(_seekDebounceDuration, _commitPendingSeek);
   }
@@ -792,6 +1064,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   }
 
   KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
+    if (_showEpisodesDrawer) {
+      return KeyEventResult.ignored;
+    }
     if (_error != null) {
       if (event is KeyDownEvent && _rootFocusNode.hasPrimaryFocus) {
         final key = event.logicalKey;
@@ -911,12 +1186,19 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     final canSwitchFallback = !_usingFallback &&
         _streamSource?.resolvedFallbackUrl != null &&
         _streamSource?.resolvedFallbackUrl != _streamSource?.primaryUrl;
+    final bufferedSeconds =
+        _computeBufferedSeconds(controller, displayPositionSec, durationSec);
+    final endsAtLabel = MediaFormatters.formatEndsAt(remainingSec);
 
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
-        if (_showControls && (controller?.value.isPlaying ?? false)) {
+        if (_showEpisodesDrawer) {
+          _closeEpisodesDrawer();
+        } else if (_autoPlayCountdown != null) {
+          _cancelAutoPlay();
+        } else if (_showControls && (controller?.value.isPlaying ?? false)) {
           _hideControls();
         } else {
           _exitPlayer();
@@ -1001,7 +1283,24 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                     ),
                   ),
                 ),
-              if (!_loading && _error == null && initialized)
+              if (!_loading && _error == null && initialized && _seekFeedbackDelta != 0)
+                Positioned(
+                  left: _seekFeedbackDelta < 0
+                      ? AppConfig.tvOverscanHorizontal + 24
+                      : null,
+                  right: _seekFeedbackDelta > 0
+                      ? AppConfig.tvOverscanHorizontal + 24
+                      : null,
+                  top: 0,
+                  bottom: 0,
+                  child: Center(
+                    child: SeekFeedbackBadge(deltaSeconds: _seekFeedbackDelta),
+                  ),
+                ),
+              if (!_loading &&
+                  _error == null &&
+                  initialized &&
+                  !_showEpisodesDrawer)
                 FocusTraversalGroup(
                   policy: ReadingOrderTraversalPolicy(),
                   child: PlayerControlsOverlay(
@@ -1011,11 +1310,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                     isMuted: _muted,
                     positionSeconds: displayPositionSec,
                     durationSeconds: durationSec,
+                    bufferedSeconds: bufferedSeconds,
+                    endsAtLabel: endsAtLabel,
                     onTogglePlay: _togglePlay,
                     onSeekBack: () => _seekBy(-_seekStepSeconds),
                     onSeekForward: () => _seekBy(_seekStepSeconds),
                     onToggleMute: _toggleMute,
                     onBack: _exitPlayer,
+                    canOpenEpisodes: _isSeries,
+                    onOpenEpisodes: _openEpisodesDrawer,
                     canSwitchFallback: canSwitchFallback,
                     onSwitchFallback: _switchToFallback,
                     playButtonFocusNode: _playFocusNode,
@@ -1029,16 +1332,43 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                         : null,
                   ),
                 ),
-              if (showNextBanner)
+              if (showNextBanner && !_showEpisodesDrawer)
                 Positioned(
                   right: AppConfig.tvOverscanHorizontal,
                   bottom: 130,
                   child: NextEpisodeBanner(
                     focusNode: _nextEpisodeFocusNode,
                     nextTitle: _activeRequest!.next!.title,
+                    countdownSeconds: _autoPlayCountdown,
+                    totalCountdownSeconds: _autoPlayCountdownTotal,
                     onPlayNext: _playNextEpisode,
+                    onCancelAutoPlay: _cancelAutoPlay,
                     onMoveDown: () => _revealControls(requestPlayFocus: true),
                   ),
+                ),
+              if (_showEpisodesDrawer)
+                PlayerEpisodesDrawer(
+                  seriesTitle: _cachedDetail?.title.isNotEmpty == true
+                      ? _cachedDetail!.title
+                      : ((_activeRequest ?? widget.request)
+                              .title
+                              ?.split(' - ')
+                              .first ??
+                          'Serie'),
+                  seasons: _cachedDetail?.seasons ?? const [],
+                  currentEpisodeLink:
+                      (_activeRequest ?? widget.request).normalizedLink,
+                  loading: _loadingEpisodes,
+                  error: _episodesError,
+                  onSelectEpisode: _selectEpisodeFromDrawer,
+                  onClose: _closeEpisodesDrawer,
+                  onRetry: () {
+                    final baseLink = (_activeRequest ?? widget.request)
+                        .normalizedLink
+                        .split('#')
+                        .first;
+                    unawaited(_loadEpisodesForDrawer(baseLink));
+                  },
                 ),
             ],
           ),

@@ -13,11 +13,15 @@ class PlayerControlsOverlay extends StatefulWidget {
     required this.isMuted,
     required this.positionSeconds,
     required this.durationSeconds,
+    this.bufferedSeconds = 0,
+    this.endsAtLabel,
     required this.onTogglePlay,
     required this.onSeekBack,
     required this.onSeekForward,
     required this.onToggleMute,
     required this.onBack,
+    this.canOpenEpisodes = false,
+    this.onOpenEpisodes,
     this.canSwitchFallback = false,
     this.onSwitchFallback,
     this.playButtonFocusNode,
@@ -30,11 +34,15 @@ class PlayerControlsOverlay extends StatefulWidget {
   final bool isMuted;
   final double positionSeconds;
   final double durationSeconds;
+  final double bufferedSeconds;
+  final String? endsAtLabel;
   final VoidCallback onTogglePlay;
   final VoidCallback onSeekBack;
   final VoidCallback onSeekForward;
   final VoidCallback onToggleMute;
   final VoidCallback onBack;
+  final bool canOpenEpisodes;
+  final VoidCallback? onOpenEpisodes;
   final bool canSwitchFallback;
   final VoidCallback? onSwitchFallback;
   final FocusNode? playButtonFocusNode;
@@ -142,6 +150,8 @@ class _PlayerControlsOverlayState extends State<PlayerControlsOverlay> {
                       focusNode: _sliderFocusNode,
                       positionSeconds: widget.positionSeconds,
                       durationSeconds: widget.durationSeconds,
+                      bufferedSeconds: widget.bufferedSeconds,
+                      endsAtLabel: widget.endsAtLabel,
                       onSeekBack: widget.onSeekBack,
                       onSeekForward: widget.onSeekForward,
                       onMoveUp: _focusBack,
@@ -191,6 +201,8 @@ class _PlayerControlsOverlayState extends State<PlayerControlsOverlay> {
                               if (event is KeyDownEvent &&
                                   event.logicalKey ==
                                       LogicalKeyboardKey.arrowRight &&
+                                  !(widget.canOpenEpisodes &&
+                                      widget.onOpenEpisodes != null) &&
                                   !(widget.canSwitchFallback &&
                                       widget.onSwitchFallback != null) &&
                                   widget.onMoveRightToNextEpisode != null) {
@@ -209,6 +221,31 @@ class _PlayerControlsOverlayState extends State<PlayerControlsOverlay> {
                               onSelect: widget.onToggleMute,
                             ),
                           ),
+                          if (widget.canOpenEpisodes &&
+                              widget.onOpenEpisodes != null) ...[
+                            const SizedBox(width: 12),
+                            Focus(
+                              canRequestFocus: false,
+                              skipTraversal: true,
+                              onKeyEvent: (_, event) {
+                                if (event is KeyDownEvent &&
+                                    event.logicalKey ==
+                                        LogicalKeyboardKey.arrowRight &&
+                                    !(widget.canSwitchFallback &&
+                                        widget.onSwitchFallback != null) &&
+                                    widget.onMoveRightToNextEpisode != null) {
+                                  widget.onMoveRightToNextEpisode!();
+                                  return KeyEventResult.handled;
+                                }
+                                return KeyEventResult.ignored;
+                              },
+                              child: PlayerControlButton(
+                                icon: Icons.video_library_rounded,
+                                label: 'Episodios',
+                                onSelect: widget.onOpenEpisodes!,
+                              ),
+                            ),
+                          ],
                           if (widget.canSwitchFallback &&
                               widget.onSwitchFallback != null) ...[
                             const SizedBox(width: 12),

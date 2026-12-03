@@ -10,6 +10,8 @@ class TvProgressSlider extends StatefulWidget {
     required this.durationSeconds,
     required this.onSeekBack,
     required this.onSeekForward,
+    this.bufferedSeconds = 0,
+    this.endsAtLabel,
     this.focusNode,
     this.onMoveUp,
     this.onMoveDown,
@@ -17,6 +19,8 @@ class TvProgressSlider extends StatefulWidget {
 
   final double positionSeconds;
   final double durationSeconds;
+  final double bufferedSeconds;
+  final String? endsAtLabel;
   final VoidCallback onSeekBack;
   final VoidCallback onSeekForward;
   final FocusNode? focusNode;
@@ -35,6 +39,15 @@ class _TvProgressSliderState extends State<TvProgressSlider> {
     final ratio = widget.durationSeconds > 0
         ? (widget.positionSeconds / widget.durationSeconds).clamp(0.0, 1.0)
         : 0.0;
+    final bufferedRatio = widget.durationSeconds > 0
+        ? (widget.bufferedSeconds / widget.durationSeconds).clamp(ratio, 1.0)
+        : 0.0;
+    final remainingSeconds = widget.durationSeconds > 0
+        ? (widget.durationSeconds - widget.positionSeconds)
+            .clamp(0.0, widget.durationSeconds)
+        : 0.0;
+    final hasEndsAt =
+        widget.endsAtLabel != null && widget.endsAtLabel!.isNotEmpty;
 
     return Focus(
       focusNode: widget.focusNode,
@@ -75,20 +88,28 @@ class _TvProgressSliderState extends State<TvProgressSlider> {
                   ? Border.all(color: AppColors.textPrimary, width: 1.5)
                   : null,
             ),
-            alignment: Alignment.centerLeft,
-            child: FractionallySizedBox(
-              widthFactor: ratio,
-              child: Container(
-                decoration: BoxDecoration(
-                  color: AppColors.brand,
-                  borderRadius: BorderRadius.circular(99),
-                ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(99),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (bufferedRatio > ratio)
+                    FractionallySizedBox(
+                      alignment: Alignment.centerLeft,
+                      widthFactor: bufferedRatio,
+                      child: const ColoredBox(color: Color(0x66FFFFFF)),
+                    ),
+                  FractionallySizedBox(
+                    alignment: Alignment.centerLeft,
+                    widthFactor: ratio,
+                    child: const ColoredBox(color: AppColors.brand),
+                  ),
+                ],
               ),
             ),
           ),
           const SizedBox(height: 8),
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text(
                 MediaFormatters.formatTime(widget.positionSeconds),
@@ -98,8 +119,25 @@ class _TvProgressSliderState extends State<TvProgressSlider> {
                   fontWeight: FontWeight.w600,
                 ),
               ),
+              Expanded(
+                child: hasEndsAt
+                    ? Text(
+                        widget.endsAtLabel!,
+                        textAlign: TextAlign.center,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: AppColors.textMuted,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      )
+                    : const SizedBox.shrink(),
+              ),
               Text(
-                MediaFormatters.formatTime(widget.durationSeconds),
+                widget.durationSeconds > 0
+                    ? '-${MediaFormatters.formatTime(remainingSeconds)}  /  ${MediaFormatters.formatTime(widget.durationSeconds)}'
+                    : MediaFormatters.formatTime(widget.durationSeconds),
                 style: const TextStyle(
                   color: AppColors.textSecondary,
                   fontSize: 13,
