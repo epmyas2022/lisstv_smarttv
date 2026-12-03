@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -7,6 +9,7 @@ import 'package:lisstv_smarttv/core/widgets/feedback/app_error_view.dart';
 import 'package:lisstv_smarttv/core/widgets/focus/tv_focusable.dart';
 import 'package:lisstv_smarttv/core/widgets/layout/tv_top_navbar.dart';
 import 'package:lisstv_smarttv/core/widgets/media/poster_card_skeleton.dart';
+import 'package:lisstv_smarttv/features/detail/presentation/controllers/detail_controller.dart';
 import 'package:lisstv_smarttv/features/home/domain/entities/continue_watching_item.dart';
 import 'package:lisstv_smarttv/features/home/domain/entities/media_item.dart';
 import 'package:lisstv_smarttv/features/home/presentation/controllers/catalog_controller.dart';
@@ -14,14 +17,48 @@ import 'package:lisstv_smarttv/features/home/presentation/controllers/continue_w
 import 'package:lisstv_smarttv/features/home/presentation/controllers/providers_controller.dart';
 import 'package:lisstv_smarttv/features/home/presentation/widgets/catalog/catalog_poster_grid.dart';
 import 'package:lisstv_smarttv/features/home/presentation/widgets/catalog/catalog_section_header.dart';
+import 'package:lisstv_smarttv/features/home/presentation/widgets/catalog/poster_quick_actions_dialog.dart';
+import 'package:lisstv_smarttv/features/home/presentation/widgets/catalog/top_ten_rail.dart';
 import 'package:lisstv_smarttv/features/home/presentation/widgets/continue_watching/continue_watching_section.dart';
 import 'package:lisstv_smarttv/features/home/presentation/widgets/hero/home_hero.dart';
 import 'package:lisstv_smarttv/features/home/presentation/widgets/hero/home_hero_skeleton.dart';
+import 'package:lisstv_smarttv/features/my_list/domain/entities/favorite_item.dart';
+import 'package:lisstv_smarttv/features/my_list/presentation/controllers/favorites_controller.dart';
 
 typedef HeroEnrichmentLoader = Future<HomeHeroData?> Function(MediaItem item);
 
 final heroEnrichmentLoaderProvider = Provider<HeroEnrichmentLoader?>(
-  (ref) => null,
+  (ref) => (MediaItem item) async {
+    try {
+      final detail = await ref
+          .read(detailRepositoryProvider)
+          .getDetail(item.link, provider: item.provider);
+      return HomeHeroData(
+        link: item.link,
+        title: detail.title.isNotEmpty ? detail.title : item.title,
+        image: detail.image.isNotEmpty ? detail.image : item.image,
+        backgroundImage: detail.backgroundImage,
+        isSerie: detail.isSerie,
+        rating: (detail.rating != null && detail.rating!.isNotEmpty)
+            ? detail.rating
+            : item.rating,
+        year: (detail.year != null && detail.year!.isNotEmpty)
+            ? detail.year
+            : item.year,
+        duration: (detail.duration != null && detail.duration!.isNotEmpty)
+            ? detail.duration
+            : null,
+        caption: (detail.caption != null && detail.caption!.isNotEmpty)
+            ? detail.caption
+            : null,
+        tags: detail.tags,
+        provider: detail.provider ?? item.provider,
+        context: detail.context ?? item.context,
+      );
+    } catch (_) {
+      return null;
+    }
+  },
 );
 
 class HomeScreen extends ConsumerStatefulWidget {
@@ -49,6 +86,9 @@ class HomeScreen extends ConsumerStatefulWidget {
 }
 
 class _HomeScreenState extends ConsumerState<HomeScreen> {
+  static const _maxHeroSlides = 5;
+  static const _heroAutoRotateDuration = Duration(seconds: 9);
+
   final ScrollController _scrollController = ScrollController();
   final ScrollController _continueScrollController = ScrollController();
   final FocusScopeNode _navbarScopeNode = FocusScopeNode(
@@ -59,22 +99,30 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   final FocusNode _continueFirstFocusNode = FocusNode(
     debugLabel: 'continue_first',
   );
+  final FocusNode _topTenFirstFocusNode = FocusNode(
+    debugLabel: 'top_ten_first',
+  );
   final FocusNode _catalogFirstFocusNode = FocusNode(
     debugLabel: 'catalog_first',
   );
   final ValueNotifier<bool> _isScrolledNotifier = ValueNotifier<bool>(false);
-  String? _enrichedLink;
-  HomeHeroData? _enrichedHero;
+  final Map<String, HomeHeroData> _heroCache = {};
+  final Set<String> _heroEnrichInFlight = {};
+  Timer? _heroAutoRotateTimer;
+  int _heroIndex = 0;
+  int _heroSlideCount = 0;
 
   @override
   void initState() {
     super.initState();
     _scrollController.addListener(_onScroll);
     _continueFirstFocusNode.addListener(_onContinueFirstFocusChanged);
+    _startHeroAutoRotate();
   }
 
   @override
   void dispose() {
+    _heroAutoRotateTimer?.cancel();
     _scrollController.removeListener(_onScroll);
     _continueFirstFocusNode.removeListener(_onContinueFirstFocusChanged);
     _scrollController.dispose();
@@ -84,8 +132,23 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     _navbarFocusNode.dispose();
     _heroPlayFocusNode.dispose();
     _continueFirstFocusNode.dispose();
+    _topTenFirstFocusNode.dispose();
     _catalogFirstFocusNode.dispose();
     super.dispose();
+  }
+
+  void _startHeroAutoRotate() {
+    _heroAutoRotateTimer?.cancel();
+    _heroAutoRotateTimer = Timer.periodic(_heroAutoRotateDuration, (_) {
+      if (!mounted || _heroSlideCount <= 1 || _isScrolledNotifier.value) return;
+      setState(() => _heroIndex = (_heroIndex + 1) % _heroSlideCount);
+    });
+  }
+
+  void _nextHeroSlide(int totalSlides) {
+    if (totalSlides <= 1) return;
+    setState(() => _heroIndex = (_heroIndex + 1) % totalSlides);
+    _startHeroAutoRotate();
   }
 
   void _onContinueFirstFocusChanged() {
@@ -125,16 +188,72 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   }
 
   void _maybeEnrichHero(MediaItem item) {
-    if (_enrichedLink == item.link) return;
-    _enrichedLink = item.link;
-    _enrichedHero = null;
+    if (_heroCache.containsKey(item.link) ||
+        _heroEnrichInFlight.contains(item.link)) {
+      return;
+    }
     final loader = ref.read(heroEnrichmentLoaderProvider);
     if (loader == null) return;
+    _heroEnrichInFlight.add(item.link);
     loader(item).then((detail) {
-      if (mounted && _enrichedLink == item.link && detail != null) {
-        setState(() => _enrichedHero = detail);
+      _heroEnrichInFlight.remove(item.link);
+      if (mounted && detail != null) {
+        setState(() => _heroCache[item.link] = detail);
       }
-    }).catchError((_) {});
+    }).catchError((_) {
+      _heroEnrichInFlight.remove(item.link);
+    });
+  }
+
+  void _showPosterQuickActions(MediaItem item) {
+    final favoritesNotifier = ref.read(favoritesControllerProvider.notifier);
+    final isFav = favoritesNotifier.isFavorite(item.link);
+
+    showDialog<void>(
+      context: context,
+      builder: (_) => PosterQuickActionsDialog(
+        item: item,
+        isFavorite: isFav,
+        onPlay: item.isSerie
+            ? null
+            : () => widget.onPlayItem(
+                  ContinueWatchingItem(
+                    title: item.title,
+                    image: item.image,
+                    link: item.link,
+                    currentTime: 0,
+                    duration: 0,
+                    provider: item.provider,
+                    context: item.context,
+                  ),
+                ),
+        onOpenDetail: () => widget.onOpenDetail(item.link, item.provider),
+        onToggleFavorite: () async {
+          final added = await favoritesNotifier.toggleFavorite(
+            FavoriteItem(
+              title: item.title,
+              image: item.image,
+              link: item.link,
+              year: item.year,
+              rating: item.rating,
+              type: item.type,
+              provider: item.provider,
+            ),
+          );
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                added
+                    ? 'Agregado a Mi Lista'
+                    : 'Quitado de Mi Lista',
+              ),
+              duration: const Duration(seconds: 2),
+            ),
+          );
+        },
+      ),
+    );
   }
 
   TvNavDestination get _activeDestination {
@@ -334,19 +453,24 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   );
                 }
 
-                final first = catalog.items.first;
-                _maybeEnrichHero(first);
-                final heroMovie = _enrichedHero ??
+                final featuredItems =
+                    catalog.items.take(_maxHeroSlides).toList(growable: false);
+                _heroSlideCount = featuredItems.length;
+                final safeHeroIdx = _heroIndex % featuredItems.length;
+                final activeHeroItem = featuredItems[safeHeroIdx];
+                _maybeEnrichHero(activeHeroItem);
+                final heroMovie = _heroCache[activeHeroItem.link] ??
                     HomeHeroData(
-                      link: first.link,
-                      title: first.title,
-                      image: first.image,
-                      isSerie: first.isSerie,
-                      rating: first.rating,
-                      year: first.year,
-                      provider: first.provider,
-                      context: first.context,
+                      link: activeHeroItem.link,
+                      title: activeHeroItem.title,
+                      image: activeHeroItem.image,
+                      isSerie: activeHeroItem.isSerie,
+                      rating: activeHeroItem.rating,
+                      year: activeHeroItem.year,
+                      provider: activeHeroItem.provider,
+                      context: activeHeroItem.context,
                     );
+                final topTenItems = TopTenRail.selectTopRated(catalog.items);
 
                 return CustomScrollView(
                   controller: _scrollController,
@@ -355,6 +479,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     SliverToBoxAdapter(
                       child: HomeHero(
                         movie: heroMovie,
+                        totalSlides: featuredItems.length,
+                        currentSlideIndex: safeHeroIdx,
+                        onNextSlide: () => _nextHeroSlide(featuredItems.length),
                         playFocusNode: _heroPlayFocusNode,
                         onHeroFocused: _scrollToTop,
                         onMoveUp: () {
@@ -393,6 +520,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                               });
                               return true;
                             }
+                          }
+                          if (topTenItems.length >= 3 &&
+                              _topTenFirstFocusNode.context != null &&
+                              _topTenFirstFocusNode.canRequestFocus) {
+                            _scrollToOffset(320);
+                            _topTenFirstFocusNode.requestFocus();
+                            return true;
                           }
                           if (_catalogFirstFocusNode.context != null &&
                               _catalogFirstFocusNode.canRequestFocus) {
@@ -448,6 +582,16 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                             .remove(item.normalizedLink),
                       ),
                     ),
+                    if (topTenItems.length >= 3)
+                      SliverToBoxAdapter(
+                        child: TopTenRail(
+                          items: topTenItems,
+                          firstItemFocusNode: _topTenFirstFocusNode,
+                          onSelectItem: (item) =>
+                              widget.onOpenDetail(item.link, item.provider),
+                          onSecondaryActionItem: _showPosterQuickActions,
+                        ),
+                      ),
                     SliverToBoxAdapter(
                       child: CatalogSectionHeader(
                         title: _sectionTitle,
@@ -460,6 +604,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       isLoadingMore: catalog.isLoadingMore,
                       onSelectItem: (item) =>
                           widget.onOpenDetail(item.link, item.provider),
+                      onSecondaryActionItem: _showPosterQuickActions,
                       onNearEnd: () => ref
                           .read(catalogControllerProvider(query).notifier)
                           .loadNextPage(),

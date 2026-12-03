@@ -44,6 +44,9 @@ class HomeHero extends StatelessWidget {
     required this.movie,
     required this.onPlay,
     required this.onMoreInfo,
+    this.totalSlides = 1,
+    this.currentSlideIndex = 0,
+    this.onNextSlide,
     this.playFocusNode,
     this.onHeroFocused,
     this.onMoveUp,
@@ -53,6 +56,9 @@ class HomeHero extends StatelessWidget {
   final HomeHeroData movie;
   final VoidCallback onPlay;
   final VoidCallback onMoreInfo;
+  final int totalSlides;
+  final int currentSlideIndex;
+  final VoidCallback? onNextSlide;
   final FocusNode? playFocusNode;
   final VoidCallback? onHeroFocused;
   final bool Function()? onMoveUp;
@@ -77,20 +83,27 @@ class HomeHero extends StatelessWidget {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          if (backdrop.isNotEmpty)
-            CachedNetworkImage(
-              imageUrl: backdrop,
-              fit: BoxFit.cover,
-              alignment: Alignment.topCenter,
-              memCacheWidth: 1280,
-              fadeInDuration: const Duration(milliseconds: 150),
-              fadeOutDuration: Duration.zero,
-              errorWidget: (_, _, _) => const ColoredBox(
-                color: AppColors.surface,
-              ),
-            )
-          else
-            const ColoredBox(color: AppColors.surface),
+          AnimatedSwitcher(
+            duration: const Duration(milliseconds: 420),
+            switchInCurve: Curves.easeOut,
+            switchOutCurve: Curves.easeIn,
+            child: SizedBox.expand(
+              key: ValueKey('${movie.link}|$backdrop'),
+              child: backdrop.isNotEmpty
+                  ? CachedNetworkImage(
+                      imageUrl: backdrop,
+                      fit: BoxFit.cover,
+                      alignment: Alignment.topCenter,
+                      memCacheWidth: 1280,
+                      fadeInDuration: const Duration(milliseconds: 150),
+                      fadeOutDuration: Duration.zero,
+                      errorWidget: (_, _, _) => const ColoredBox(
+                        color: AppColors.surface,
+                      ),
+                    )
+                  : const ColoredBox(color: AppColors.surface),
+            ),
+          ),
           const DecoratedBox(
             decoration: BoxDecoration(
               gradient: LinearGradient(
@@ -207,10 +220,35 @@ class HomeHero extends StatelessWidget {
                   onMoveDown: onMoveDown,
                   onPlay: onPlay,
                   onMoreInfo: onMoreInfo,
+                  onNextSlide: totalSlides > 1 ? onNextSlide : null,
                 ),
               ],
             ),
           ),
+          if (totalSlides > 1)
+            Positioned(
+              right: AppConfig.tvOverscanHorizontal,
+              bottom: 34,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (var i = 0; i < totalSlides; i++) ...[
+                    if (i > 0) const SizedBox(width: 6),
+                    AnimatedContainer(
+                      duration: const Duration(milliseconds: 220),
+                      width: i == currentSlideIndex ? 26 : 8,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: i == currentSlideIndex
+                            ? AppColors.brand
+                            : const Color(0x55FFFFFF),
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
         ],
       ),
     );

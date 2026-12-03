@@ -9,6 +9,7 @@ class CatalogPosterGrid extends StatelessWidget {
     super.key,
     required this.items,
     required this.onSelectItem,
+    this.onSecondaryActionItem,
     this.isLoadingMore = false,
     this.onNearEnd,
     this.firstItemFocusNode,
@@ -16,6 +17,7 @@ class CatalogPosterGrid extends StatelessWidget {
 
   final List<MediaItem> items;
   final ValueChanged<MediaItem> onSelectItem;
+  final ValueChanged<MediaItem>? onSecondaryActionItem;
   final bool isLoadingMore;
   final VoidCallback? onNearEnd;
   final FocusNode? firstItemFocusNode;
@@ -56,6 +58,9 @@ class CatalogPosterGrid extends StatelessWidget {
               year: item.year,
               rating: item.rating,
               onSelect: () => onSelectItem(item),
+              onSecondaryAction: onSecondaryActionItem != null
+                  ? () => onSecondaryActionItem!(item)
+                  : null,
             );
           },
           childCount: totalCount,

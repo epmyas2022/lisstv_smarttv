@@ -8,6 +8,7 @@ class HeroActionButtons extends StatelessWidget {
     super.key,
     required this.onPlay,
     required this.onMoreInfo,
+    this.onNextSlide,
     this.playFocusNode,
     this.onFocusChange,
     this.onMoveUp,
@@ -16,6 +17,7 @@ class HeroActionButtons extends StatelessWidget {
 
   final VoidCallback onPlay;
   final VoidCallback onMoreInfo;
+  final VoidCallback? onNextSlide;
   final FocusNode? playFocusNode;
   final ValueChanged<bool>? onFocusChange;
   final bool Function()? onMoveUp;
@@ -127,6 +129,29 @@ class HeroActionButtons extends StatelessWidget {
               ),
             ),
           ),
+          if (onNextSlide != null) ...[
+            const SizedBox(width: 12),
+            TvFocusable(
+              ensureVisible: false,
+              onFocusChange: onFocusChange,
+              onSelect: onNextSlide,
+              focusBorderColor: AppColors.textPrimary,
+              borderRadius: const BorderRadius.all(Radius.circular(12)),
+              child: Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0x22FFFFFF),
+                  borderRadius: const BorderRadius.all(Radius.circular(12)),
+                  border: Border.all(color: const Color(0x33FFFFFF), width: 1.2),
+                ),
+                child: const Icon(
+                  Icons.chevron_right_rounded,
+                  color: AppColors.textPrimary,
+                  size: 22,
+                ),
+              ),
+            ),
+          ],
         ],
       ),
       ),
