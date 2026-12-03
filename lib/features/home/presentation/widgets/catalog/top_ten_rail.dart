@@ -77,12 +77,12 @@ class TopTenRail extends StatelessWidget {
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(
               horizontal: AppConfig.tvOverscanHorizontal,
-              vertical: 12,
+              vertical: 14,
             ),
             child: Row(
               children: [
                 for (var i = 0; i < items.length; i++) ...[
-                  if (i > 0) const SizedBox(width: 18),
+                  if (i > 0) const SizedBox(width: 24),
                   _TopTenCard(
                     rank: i + 1,
                     item: items[i],
@@ -121,43 +121,43 @@ class _TopTenCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final rankText = '$rank';
     final isTwoDigits = rank >= 10;
+    final cardWidth = isTwoDigits ? 256.0 : 218.0;
+    final fontSize = isTwoDigits ? 104.0 : 124.0;
+    final letterSpacing = isTwoDigits ? -6.0 : -3.0;
 
     return SizedBox(
-      width: isTwoDigits ? 216 : 196,
-      height: 234,
+      width: cardWidth,
+      height: 236,
       child: Stack(
         clipBehavior: Clip.none,
         children: [
           Positioned(
-            left: isTwoDigits ? -4 : 0,
-            bottom: -10,
+            left: 0,
+            bottom: -4,
             child: IgnorePointer(
-              child: Stack(
-                children: [
-                  Text(
-                    rankText,
-                    style: TextStyle(
-                      fontSize: isTwoDigits ? 104 : 118,
-                      fontWeight: FontWeight.w900,
-                      height: 0.9,
-                      letterSpacing: isTwoDigits ? -8 : -4,
-                      foreground: Paint()
-                        ..style = PaintingStyle.stroke
-                        ..strokeWidth = 3.2
-                        ..color = const Color(0x88FFFFFF),
-                    ),
+              child: ShaderMask(
+                blendMode: BlendMode.srcIn,
+                shaderCallback: (bounds) => const LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    Color(0xFFFFFFFF),
+                    Color(0xFFC5CBD6),
+                    Color(0xFF4B5263),
+                  ],
+                  stops: [0.0, 0.55, 1.0],
+                ).createShader(bounds),
+                child: Text(
+                  rankText,
+                  style: TextStyle(
+                    fontFamily: 'Poppins',
+                    fontSize: fontSize,
+                    fontWeight: FontWeight.w900,
+                    height: 0.88,
+                    letterSpacing: letterSpacing,
+                    color: Colors.white,
                   ),
-                  Text(
-                    rankText,
-                    style: TextStyle(
-                      fontSize: isTwoDigits ? 104 : 118,
-                      fontWeight: FontWeight.w900,
-                      height: 0.9,
-                      letterSpacing: isTwoDigits ? -8 : -4,
-                      color: const Color(0xFF0C0E12),
-                    ),
-                  ),
-                ],
+                ),
               ),
             ),
           ),
@@ -165,15 +165,27 @@ class _TopTenCard extends StatelessWidget {
             right: 0,
             top: 0,
             bottom: 0,
-            width: 152,
-            child: PosterCard(
-              focusNode: focusNode,
-              title: item.title,
-              imageUrl: item.image,
-              year: item.year,
-              rating: item.rating,
-              onSelect: onSelect,
-              onSecondaryAction: onSecondaryAction,
+            width: 156,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(12),
+                boxShadow: const [
+                  BoxShadow(
+                    color: Color(0xCC000000),
+                    blurRadius: 18,
+                    offset: Offset(-8, 4),
+                  ),
+                ],
+              ),
+              child: PosterCard(
+                focusNode: focusNode,
+                title: item.title,
+                imageUrl: item.image,
+                year: item.year,
+                rating: item.rating,
+                onSelect: onSelect,
+                onSecondaryAction: onSecondaryAction,
+              ),
             ),
           ),
         ],
