@@ -7,19 +7,31 @@ import 'dart:typed_data';
 class LocalHlsPrefetchProxy {
   LocalHlsPrefetchProxy({
     this.preferMaxQuality = true,
-    this.prefetchAhead = 6,
-    this.maxCachedSegments = 24,
-    this.maxCacheBytes = 64 * 1024 * 1024,
+    this.prefetchAhead = 10,
+    this.maxCachedSegments = 28,
+    this.maxCacheBytes = 80 * 1024 * 1024,
+    this.maxConcurrentPrefetches = 3,
+    this.keepBehindSegments = 2,
     this.maxFetchAttempts = 4,
     this.retryBaseDelay = const Duration(milliseconds: 250),
-  });
+    this.connectionTimeout = const Duration(seconds: 6),
+    this.responseHeaderTimeout = const Duration(seconds: 8),
+    this.chunkStallTimeout = const Duration(seconds: 6),
+  }) {
+    _effectiveConcurrency = _maxAllowedConcurrency;
+  }
 
   final bool preferMaxQuality;
   final int prefetchAhead;
   final int maxCachedSegments;
   final int maxCacheBytes;
+  final int maxConcurrentPrefetches;
+  final int keepBehindSegments;
   final int maxFetchAttempts;
   final Duration retryBaseDelay;
+  final Duration connectionTimeout;
+  final Duration responseHeaderTimeout;
+  final Duration chunkStallTimeout;
 
   HttpServer? _server;
   HttpClient? _httpClient;
@@ -34,11 +46,23 @@ class LocalHlsPrefetchProxy {
       LinkedHashMap<_SegmentKey, _CachedSegment>();
   int _cachedBytes = 0;
   final Map<_SegmentKey, _InFlightPrefetch> _inFlight = {};
+  final List<_SegmentKey> _prefetchQueue = [];
+  int _effectiveConcurrency = 3;
+  int _consecutiveFailures = 0;
+  int _consecutiveSuccesses = 0;
+  int _activeOnMissStreams = 0;
+  int _currentAnchorVariantIdx = 0;
+  int _currentAnchorSegIdx = -1;
   bool _disposed = false;
+
+  int get _maxAllowedConcurrency =>
+      maxConcurrentPrefetches < 1 ? 1 : (maxConcurrentPrefetches > 3 ? 3 : maxConcurrentPrefetches);
 
   int get port => _server?.port ?? 0;
 
   int get cachedBytes => _cachedBytes;
+
+  int get effectiveConcurrency => _effectiveConcurrency;
 
   int get inFlightPrefetchCount => _inFlight.length;
 
@@ -51,10 +75,11 @@ class LocalHlsPrefetchProxy {
   }) async {
     await dispose();
     _disposed = false;
+    _effectiveConcurrency = _maxAllowedConcurrency;
     _headers = Map<String, String>.from(headers);
     _httpClient = HttpClient()
       ..maxConnectionsPerHost = 10
-      ..connectionTimeout = const Duration(seconds: 10)
+      ..connectionTimeout = connectionTimeout
       ..idleTimeout = const Duration(seconds: 15);
 
     try {
@@ -130,8 +155,15 @@ class LocalHlsPrefetchProxy {
       entry.token.abort();
     }
     _inFlight.clear();
+    _prefetchQueue.clear();
     _cache.clear();
     _cachedBytes = 0;
+    _consecutiveFailures = 0;
+    _consecutiveSuccesses = 0;
+    _activeOnMissStreams = 0;
+    _currentAnchorVariantIdx = 0;
+    _currentAnchorSegIdx = -1;
+    _effectiveConcurrency = _maxAllowedConcurrency;
     _variantUris.clear();
     _variantPlaylists.clear();
     _variantSegments.clear();
@@ -312,10 +344,11 @@ class LocalHlsPrefetchProxy {
     Uri segmentUri,
   ) async {
     _abortStalePrefetches(variantIdx, segIdx);
-    _evictOutsideWindow(variantIdx, segIdx - 1);
+    final minKeepBehind = keepBehindSegments < 0 ? 0 : keepBehindSegments;
+    _evictOutsideWindow(variantIdx, segIdx - minKeepBehind);
 
     final key = _SegmentKey(variantIdx, segIdx);
-    final _CachedSegment? segment = _removeFromCache(key);
+    final _CachedSegment? segment = _touchCache(key);
     if (segment != null) {
       _prefetchUpcoming(variantIdx, segIdx);
     } else {
@@ -324,7 +357,6 @@ class LocalHlsPrefetchProxy {
         pending.wasConsumed = true;
         _prefetchUpcoming(variantIdx, segIdx);
         final hasHeaders = await pending.headersReady.future;
-        _removeFromCache(key);
         if (_disposed || pending.token.isAborted) {
           request.response.statusCode = HttpStatus.serviceUnavailable;
           await request.response.close();
@@ -334,11 +366,10 @@ class LocalHlsPrefetchProxy {
           await pending.pipeTo(request.response);
           return;
         }
-        await _streamSegmentOnMiss(request, segmentUri);
+        await _runOnMissStream(request, variantIdx, segIdx, segmentUri);
         return;
       } else {
-        _prefetchUpcoming(variantIdx, segIdx);
-        await _streamSegmentOnMiss(request, segmentUri);
+        await _runOnMissStream(request, variantIdx, segIdx, segmentUri);
         return;
       }
     }
@@ -369,6 +400,23 @@ class LocalHlsPrefetchProxy {
     await request.response.close();
   }
 
+  Future<void> _runOnMissStream(
+    HttpRequest request,
+    int variantIdx,
+    int segIdx,
+    Uri segmentUri,
+  ) async {
+    _activeOnMissStreams++;
+    _prefetchUpcoming(variantIdx, segIdx);
+    try {
+      await _streamSegmentOnMiss(request, segmentUri);
+    } finally {
+      _activeOnMissStreams--;
+      if (_activeOnMissStreams < 0) _activeOnMissStreams = 0;
+      _pumpPrefetchQueue();
+    }
+  }
+
   Future<void> _streamSegmentOnMiss(
     HttpRequest request,
     Uri segmentUri,
@@ -385,7 +433,7 @@ class LocalHlsPrefetchProxy {
       HttpClientRequest? upstreamReq;
       try {
         upstreamReq =
-            await client.getUrl(segmentUri).timeout(const Duration(seconds: 10));
+            await client.getUrl(segmentUri).timeout(connectionTimeout);
         if (_disposed) {
           upstreamReq.abort();
           request.response.statusCode = HttpStatus.serviceUnavailable;
@@ -397,7 +445,7 @@ class LocalHlsPrefetchProxy {
         });
 
         final upstreamRes =
-            await upstreamReq.close().timeout(const Duration(seconds: 15));
+            await upstreamReq.close().timeout(responseHeaderTimeout);
         if (upstreamRes.statusCode >= 200 && upstreamRes.statusCode < 300) {
           request.response.statusCode = HttpStatus.ok;
           request.response.bufferOutput = false;
@@ -426,7 +474,7 @@ class LocalHlsPrefetchProxy {
 
           void resetTimeout() {
             readTimeout?.cancel();
-            readTimeout = Timer(const Duration(seconds: 15), () {
+            readTimeout = Timer(chunkStallTimeout, () {
               unawaited(sub.cancel());
               finish();
             });
@@ -490,9 +538,15 @@ class LocalHlsPrefetchProxy {
   }
 
   void _abortStalePrefetches(int variantIdx, int activeSegIdx) {
-    if (_inFlight.isEmpty) return;
     final minKeep = activeSegIdx;
     final maxKeep = activeSegIdx + prefetchAhead;
+    _prefetchQueue.removeWhere(
+      (k) =>
+          k.variantIdx != variantIdx ||
+          k.segmentIdx <= minKeep ||
+          k.segmentIdx > maxKeep,
+    );
+    if (_inFlight.isEmpty) return;
     final staleKeys = _inFlight.keys.where((k) {
       if (k.variantIdx != variantIdx) return true;
       return k.segmentIdx < minKeep || k.segmentIdx > maxKeep;
@@ -509,6 +563,10 @@ class LocalHlsPrefetchProxy {
     final segments = _variantSegments[variantIdx];
     if (segments == null) return;
 
+    _currentAnchorVariantIdx = variantIdx;
+    _currentAnchorSegIdx = currentIdx;
+    _prefetchQueue.clear();
+
     for (var step = 1; step <= prefetchAhead; step++) {
       final targetIdx = currentIdx + step;
       if (targetIdx < 0 || targetIdx >= segments.length) break;
@@ -516,12 +574,42 @@ class LocalHlsPrefetchProxy {
       if (_cache.containsKey(key) || _inFlight.containsKey(key)) {
         continue;
       }
+      _prefetchQueue.add(key);
+    }
+
+    _pumpPrefetchQueue();
+  }
+
+  void _pumpPrefetchQueue() {
+    if (_disposed || prefetchAhead <= 0 || _prefetchQueue.isEmpty) return;
+    if (_activeOnMissStreams > 0) return;
+
+    final immediateKey =
+        _SegmentKey(_currentAnchorVariantIdx, _currentAnchorSegIdx + 1);
+    final isImmediateCached = _cache.containsKey(immediateKey);
+    var allowedSlots = _effectiveConcurrency;
+    if (!isImmediateCached && allowedSlots > 2) {
+      allowedSlots = 2;
+    }
+
+    while (_inFlight.length < allowedSlots && _prefetchQueue.isNotEmpty) {
+      final key = _prefetchQueue.removeAt(0);
+      final segments = _variantSegments[key.variantIdx];
+      if (segments == null ||
+          key.segmentIdx < 0 ||
+          key.segmentIdx >= segments.length) {
+        continue;
+      }
+      if (_cache.containsKey(key) || _inFlight.containsKey(key)) {
+        continue;
+      }
+
       final token = _PrefetchToken();
       final inFlight = _InFlightPrefetch(token: token);
       _inFlight[key] = inFlight;
       unawaited(
         _fetchResource(
-          segments[targetIdx],
+          segments[key.segmentIdx],
           maxAttempts: maxFetchAttempts > 2 ? 2 : maxFetchAttempts,
           token: token,
           inFlight: inFlight,
@@ -531,16 +619,45 @@ class LocalHlsPrefetchProxy {
             _inFlight.remove(key);
           }
           if (!_disposed && !token.isAborted && data != null) {
+            _recordPrefetchSuccess();
             inFlight.finishSuccess(data);
-            if (!inFlight.wasConsumed) {
-              _storeInCache(key, data);
-            }
+            _storeInCache(key, data);
           } else {
+            if (!_disposed && !token.isAborted) {
+              _recordPrefetchFailure();
+            }
             inFlight.finishFailure();
           }
+          _pumpPrefetchQueue();
         }),
       );
     }
+  }
+
+  void _recordPrefetchSuccess() {
+    _consecutiveFailures = 0;
+    _consecutiveSuccesses++;
+    if (_consecutiveSuccesses >= 2 &&
+        _effectiveConcurrency < _maxAllowedConcurrency) {
+      _effectiveConcurrency++;
+      _consecutiveSuccesses = 0;
+    }
+  }
+
+  void _recordPrefetchFailure() {
+    _consecutiveSuccesses = 0;
+    _consecutiveFailures++;
+    if (_consecutiveFailures >= 1 && _effectiveConcurrency > 1) {
+      _effectiveConcurrency--;
+    }
+  }
+
+  _CachedSegment? _touchCache(_SegmentKey key) {
+    final existing = _cache.remove(key);
+    if (existing != null) {
+      _cache[key] = existing;
+    }
+    return existing;
   }
 
   void _storeInCache(_SegmentKey key, _CachedSegment segment) {
@@ -802,7 +919,7 @@ class LocalHlsPrefetchProxy {
 
       HttpClientRequest? req;
       try {
-        req = await client.getUrl(uri).timeout(const Duration(seconds: 10));
+        req = await client.getUrl(uri).timeout(connectionTimeout);
         if (_disposed || (token?.isAborted ?? false)) {
           req.abort();
           return null;
@@ -813,7 +930,7 @@ class LocalHlsPrefetchProxy {
           req!.headers.set(key, value);
         });
 
-        final res = await req.close().timeout(const Duration(seconds: 15));
+        final res = await req.close().timeout(responseHeaderTimeout);
         if (res.statusCode >= 200 && res.statusCode < 300) {
           final contentType = _resolveSegmentContentType(res.headers.contentType);
           inFlight?.onHeaders(contentType, res.contentLength);
@@ -883,7 +1000,7 @@ class LocalHlsPrefetchProxy {
 
     void resetTimeout() {
       readTimeout?.cancel();
-      readTimeout = Timer(const Duration(seconds: 15), () {
+      readTimeout = Timer(chunkStallTimeout, () {
         unawaited(sub.cancel());
         finish(null);
       });

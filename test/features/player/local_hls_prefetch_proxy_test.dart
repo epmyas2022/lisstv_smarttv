@@ -998,4 +998,265 @@ video.m3u8
     await done.future.timeout(const Duration(seconds: 2));
     expect(received.toString(), 'INFLIGHT1-INFLIGHT2');
   });
+
+  test('limits concurrent prefetches to maxConcurrentPrefetches and prioritizes N+1 first', () async {
+    var activeSegmentRequests = 0;
+    var peakConcurrentRequests = 0;
+    final requestOrder = <String>[];
+
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => upstream.close(force: true));
+
+    upstream.listen((req) async {
+      final path = req.uri.path;
+      if (path == '/media.m3u8') {
+        final buf = StringBuffer('#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n');
+        for (var i = 0; i < 10; i++) {
+          buf.writeln('#EXTINF:4.0,');
+          buf.writeln('/seg$i.ts');
+        }
+        buf.writeln('#EXT-X-ENDLIST');
+        req.response.write(buf.toString());
+        await req.response.close();
+        return;
+      }
+
+      if (path.startsWith('/seg')) {
+        requestOrder.add(path);
+        activeSegmentRequests++;
+        if (activeSegmentRequests > peakConcurrentRequests) {
+          peakConcurrentRequests = activeSegmentRequests;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 35));
+        activeSegmentRequests--;
+        req.response.add(utf8.encode('DATA:$path'));
+        await req.response.close();
+        return;
+      }
+
+      req.response.statusCode = HttpStatus.notFound;
+      await req.response.close();
+    });
+
+    final proxy = LocalHlsPrefetchProxy(
+      prefetchAhead: 8,
+      maxConcurrentPrefetches: 2,
+      retryBaseDelay: const Duration(milliseconds: 10),
+    );
+    addTearDown(proxy.dispose);
+
+    final localUri = await proxy.start(
+      manifestUri: Uri.parse('http://127.0.0.1:${upstream.port}/media.m3u8'),
+    );
+    expect(localUri, isNotNull);
+
+    await Future<void>.delayed(const Duration(milliseconds: 450));
+
+    expect(peakConcurrentRequests, lessThanOrEqualTo(2));
+    expect(requestOrder, isNotEmpty);
+    expect(requestOrder.first, '/seg0.ts');
+    expect(requestOrder.indexOf('/seg1.ts'), lessThan(requestOrder.indexOf('/seg5.ts')));
+    expect(proxy.effectiveConcurrency, lessThanOrEqualTo(2));
+  });
+
+  test('keeps keepBehindSegments in cache after serving so rewind does not re-fetch', () async {
+    final hitCounts = <String, int>{};
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => upstream.close(force: true));
+
+    upstream.listen((req) async {
+      final path = req.uri.path;
+      hitCounts[path] = (hitCounts[path] ?? 0) + 1;
+
+      if (path == '/media.m3u8') {
+        req.response.write('''
+#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:4
+#EXTINF:4.0,
+/seg0.ts
+#EXTINF:4.0,
+/seg1.ts
+#EXTINF:4.0,
+/seg2.ts
+#EXTINF:4.0,
+/seg3.ts
+#EXT-X-ENDLIST
+''');
+      } else if (path.startsWith('/seg')) {
+        req.response.add(utf8.encode('DATA:$path'));
+      } else {
+        req.response.statusCode = HttpStatus.notFound;
+      }
+      await req.response.close();
+    });
+
+    final proxy = LocalHlsPrefetchProxy(
+      prefetchAhead: 3,
+      keepBehindSegments: 2,
+      maxConcurrentPrefetches: 2,
+    );
+    addTearDown(proxy.dispose);
+
+    final localUri = await proxy.start(
+      manifestUri: Uri.parse('http://127.0.0.1:${upstream.port}/media.m3u8'),
+    );
+    expect(localUri, isNotNull);
+
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+
+    for (var i = 0; i <= 2; i++) {
+      final (status, body) = await _getText(
+        client,
+        Uri.parse('http://127.0.0.1:${proxy.port}/seg/0/$i.ts'),
+      );
+      expect(status, HttpStatus.ok);
+      expect(body, 'DATA:/seg$i.ts');
+    }
+
+    // Rewind to seg1 (within keepBehindSegments: 2 of seg2) -> should hit cache.
+    final (rewindStatus, rewindBody) = await _getText(
+      client,
+      Uri.parse('http://127.0.0.1:${proxy.port}/seg/0/1.ts'),
+    );
+    expect(rewindStatus, HttpStatus.ok);
+    expect(rewindBody, 'DATA:/seg1.ts');
+    expect(hitCounts['/seg1.ts'], 1);
+  });
+
+  test('aborts stalled mid-segment chunk after chunkStallTimeout and retries cleanly', () async {
+    var seg0Attempts = 0;
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => upstream.close(force: true));
+
+    upstream.listen((req) async {
+      final path = req.uri.path;
+      if (path == '/media.m3u8') {
+        req.response.write('''
+#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:4
+#EXTINF:4.0,
+/seg0.ts
+#EXT-X-ENDLIST
+''');
+        await req.response.close();
+        return;
+      }
+
+      if (path == '/seg0.ts') {
+        seg0Attempts++;
+        if (seg0Attempts == 1) {
+          req.response.bufferOutput = false;
+          req.response.add(utf8.encode('PARTIAL-'));
+          await req.response.flush();
+          // Intentionally hang until client aborts after chunkStallTimeout.
+          await Future<void>.delayed(const Duration(seconds: 5));
+          try {
+            await req.response.close();
+          } catch (_) {}
+          return;
+        }
+        req.response.add(utf8.encode('RECOVERED-SEG0'));
+        await req.response.close();
+        return;
+      }
+
+      req.response.statusCode = HttpStatus.notFound;
+      await req.response.close();
+    });
+
+    final proxy = LocalHlsPrefetchProxy(
+      prefetchAhead: 1,
+      maxConcurrentPrefetches: 1,
+      maxFetchAttempts: 3,
+      retryBaseDelay: const Duration(milliseconds: 10),
+      chunkStallTimeout: const Duration(milliseconds: 120),
+    );
+    addTearDown(proxy.dispose);
+
+    final localUri = await proxy.start(
+      manifestUri: Uri.parse('http://127.0.0.1:${upstream.port}/media.m3u8'),
+    );
+    expect(localUri, isNotNull);
+
+    // Wait enough for attempt 1 to stall (120ms) and attempt 2 to succeed.
+    await Future<void>.delayed(const Duration(milliseconds: 350));
+
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+
+    final (status, body) = await _getText(
+      client,
+      Uri.parse('http://127.0.0.1:${proxy.port}/seg/0/0.ts'),
+    );
+    expect(status, HttpStatus.ok);
+    expect(body, 'RECOVERED-SEG0');
+    expect(seg0Attempts, 2);
+  });
+
+  test('seek clears stale queue and prioritizes new target + 1 without leaking concurrency slots', () async {
+    final hitCounts = <String, int>{};
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => upstream.close(force: true));
+
+    upstream.listen((req) async {
+      final path = req.uri.path;
+      hitCounts[path] = (hitCounts[path] ?? 0) + 1;
+
+      if (path == '/media.m3u8') {
+        final buf = StringBuffer('#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n');
+        for (var i = 0; i < 12; i++) {
+          buf.writeln('#EXTINF:4.0,');
+          buf.writeln('/seg$i.ts');
+        }
+        buf.writeln('#EXT-X-ENDLIST');
+        req.response.write(buf.toString());
+        await req.response.close();
+        return;
+      }
+
+      if (path == '/seg0.ts' || path == '/seg1.ts') {
+        await Future<void>.delayed(const Duration(seconds: 2));
+      } else {
+        await Future<void>.delayed(const Duration(milliseconds: 15));
+      }
+      try {
+        req.response.add(utf8.encode('DATA:$path'));
+        await req.response.close();
+      } catch (_) {}
+    });
+
+    final proxy = LocalHlsPrefetchProxy(
+      prefetchAhead: 4,
+      maxConcurrentPrefetches: 2,
+      retryBaseDelay: const Duration(milliseconds: 10),
+    );
+    addTearDown(proxy.dispose);
+
+    final localUri = await proxy.start(
+      manifestUri: Uri.parse('http://127.0.0.1:${upstream.port}/media.m3u8'),
+    );
+    expect(localUri, isNotNull);
+
+    // Let seg0/seg1 start slowly, then seek straight to seg8.
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+
+    final (s8Status, s8Body) = await _getText(
+      client,
+      Uri.parse('http://127.0.0.1:${proxy.port}/seg/0/8.ts'),
+    );
+    expect(s8Status, HttpStatus.ok);
+    expect(s8Body, 'DATA:/seg8.ts');
+
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    expect(hitCounts['/seg9.ts'], 1);
+    expect(hitCounts['/seg10.ts'], 1);
+    expect(proxy.hasInFlightPrefetch(0, 0), isFalse);
+    expect(proxy.hasInFlightPrefetch(0, 1), isFalse);
+  });
 }
