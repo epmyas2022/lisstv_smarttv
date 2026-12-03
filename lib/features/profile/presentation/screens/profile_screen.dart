@@ -5,6 +5,7 @@ import 'package:lisstv_smarttv/app/theme/app_colors.dart';
 import 'package:lisstv_smarttv/features/auth/presentation/controllers/auth_controller.dart';
 import 'package:lisstv_smarttv/features/profile/presentation/controllers/profile_controller.dart';
 import 'package:lisstv_smarttv/features/profile/presentation/widgets/avatar_picker_grid.dart';
+import 'package:lisstv_smarttv/features/profile/presentation/widgets/playback_preferences_section.dart';
 import 'package:lisstv_smarttv/features/profile/presentation/widgets/profile_header_card.dart';
 
 class ProfileScreen extends ConsumerStatefulWidget {
@@ -62,6 +63,8 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                     onLogout: () =>
                         ref.read(authControllerProvider.notifier).logout(),
                   ),
+                  const SizedBox(height: 28),
+                  const PlaybackPreferencesSection(),
                   const SizedBox(height: 32),
                   Text(
                     'Elegir avatar',

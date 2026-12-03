@@ -15,6 +15,7 @@ class PlayerControlsOverlay extends StatefulWidget {
     required this.durationSeconds,
     this.bufferedSeconds = 0,
     this.endsAtLabel,
+    this.seekStepSeconds = 10,
     required this.onTogglePlay,
     required this.onSeekBack,
     required this.onSeekForward,
@@ -36,6 +37,7 @@ class PlayerControlsOverlay extends StatefulWidget {
   final double durationSeconds;
   final double bufferedSeconds;
   final String? endsAtLabel;
+  final int seekStepSeconds;
   final VoidCallback onTogglePlay;
   final VoidCallback onSeekBack;
   final VoidCallback onSeekForward;
@@ -183,14 +185,18 @@ class _PlayerControlsOverlayState extends State<PlayerControlsOverlay> {
                           ),
                           const SizedBox(width: 16),
                           PlayerControlButton(
-                            icon: Icons.replay_10_rounded,
-                            label: 'Retroceder 10s',
+                            icon: widget.seekStepSeconds == 30
+                                ? Icons.replay_30_rounded
+                                : Icons.replay_10_rounded,
+                            label: 'Retroceder ${widget.seekStepSeconds}s',
                             onSelect: widget.onSeekBack,
                           ),
                           const SizedBox(width: 12),
                           PlayerControlButton(
-                            icon: Icons.forward_10_rounded,
-                            label: 'Adelantar 10s',
+                            icon: widget.seekStepSeconds == 30
+                                ? Icons.forward_30_rounded
+                                : Icons.forward_10_rounded,
+                            label: 'Adelantar ${widget.seekStepSeconds}s',
                             onSelect: widget.onSeekForward,
                           ),
                           const SizedBox(width: 12),

@@ -15,6 +15,7 @@ import 'package:lisstv_smarttv/features/player/data/local_hls_prefetch_proxy.dar
 import 'package:lisstv_smarttv/features/player/domain/entities/playback_request.dart';
 import 'package:lisstv_smarttv/features/player/domain/entities/stream_source.dart';
 import 'package:lisstv_smarttv/features/player/presentation/controllers/buffer_cushion_policy.dart';
+import 'package:lisstv_smarttv/features/player/presentation/controllers/playback_preferences_controller.dart';
 import 'package:lisstv_smarttv/features/player/presentation/controllers/playback_progress_sync.dart';
 import 'package:lisstv_smarttv/features/player/presentation/controllers/playback_recovery_policy.dart';
 import 'package:lisstv_smarttv/features/player/presentation/controllers/player_controller.dart';
@@ -45,7 +46,6 @@ class PlayerScreen extends ConsumerStatefulWidget {
 
 class _PlayerScreenState extends ConsumerState<PlayerScreen>
     with WidgetsBindingObserver {
-  static const _seekStepSeconds = 10;
   static const _controlsHideDuration = Duration(milliseconds: 2800);
   static const _seekDebounceDuration = Duration(milliseconds: 250);
   static const _seekFeedbackDuration = Duration(milliseconds: 950);
@@ -312,6 +312,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
       final proxy = _hlsProxy;
       if (proxy != null && !_exiting && !_userPaused) {
+        final prefs = ref.read(playbackPreferencesProvider).valueOrNull ??
+            const PlaybackPreferences();
         if (mounted) {
           setState(() {
             _isCushioning = true;
@@ -319,9 +321,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           });
         }
         await proxy.waitForBufferCushion(
-          minSegments: BufferCushionPolicy.startupMinSegments,
-          minSeconds: BufferCushionPolicy.startupMinSeconds,
-          maxWait: BufferCushionPolicy.startupMaxWait,
+          minSegments: prefs.startupMinSegments,
+          minSeconds: prefs.startupMinSeconds,
+          maxWait: prefs.startupMaxWait,
         );
         if (mounted) {
           setState(() {
@@ -411,7 +413,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     required double positionSeconds,
     required double durationSeconds,
   }) {
-    if (_loading ||
+    final prefs = ref.read(playbackPreferencesProvider).valueOrNull ??
+        const PlaybackPreferences();
+    if (!prefs.autoPlayNextEpisode ||
+        _loading ||
         _error != null ||
         _exiting ||
         _showEpisodesDrawer ||
@@ -1102,12 +1107,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       _togglePlay();
       return KeyEventResult.handled;
     }
+    final seekStep = (ref.read(playbackPreferencesProvider).valueOrNull ??
+            const PlaybackPreferences())
+        .seekStepSeconds;
     if (key == LogicalKeyboardKey.mediaFastForward) {
-      _seekBy(_seekStepSeconds);
+      _seekBy(seekStep);
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.mediaRewind) {
-      _seekBy(-_seekStepSeconds);
+      _seekBy(-seekStep);
       return KeyEventResult.handled;
     }
     if (!_showControls) {
@@ -1120,11 +1128,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         return KeyEventResult.ignored;
       }
       if (key == LogicalKeyboardKey.arrowLeft) {
-        _seekBy(event is KeyRepeatEvent ? -30 : -_seekStepSeconds);
+        _seekBy(event is KeyRepeatEvent ? -(seekStep * 3) : -seekStep);
         return KeyEventResult.handled;
       }
       if (key == LogicalKeyboardKey.arrowRight) {
-        _seekBy(event is KeyRepeatEvent ? 30 : _seekStepSeconds);
+        _seekBy(event is KeyRepeatEvent ? (seekStep * 3) : seekStep);
         return KeyEventResult.handled;
       }
       if (_isSelectKey(key)) {
@@ -1189,6 +1197,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     final bufferedSeconds =
         _computeBufferedSeconds(controller, displayPositionSec, durationSec);
     final endsAtLabel = MediaFormatters.formatEndsAt(remainingSec);
+    final playbackPrefs = ref.watch(playbackPreferencesProvider).valueOrNull ??
+        const PlaybackPreferences();
+    final activeSeekStep = playbackPrefs.seekStepSeconds;
 
     return PopScope(
       canPop: false,
@@ -1312,9 +1323,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                     durationSeconds: durationSec,
                     bufferedSeconds: bufferedSeconds,
                     endsAtLabel: endsAtLabel,
+                    seekStepSeconds: activeSeekStep,
                     onTogglePlay: _togglePlay,
-                    onSeekBack: () => _seekBy(-_seekStepSeconds),
-                    onSeekForward: () => _seekBy(_seekStepSeconds),
+                    onSeekBack: () => _seekBy(-activeSeekStep),
+                    onSeekForward: () => _seekBy(activeSeekStep),
                     onToggleMute: _toggleMute,
                     onBack: _exitPlayer,
                     canOpenEpisodes: _isSeries,
