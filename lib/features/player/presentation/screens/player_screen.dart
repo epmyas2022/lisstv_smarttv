@@ -1358,6 +1358,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                   seasons: _cachedDetail?.seasons ?? const [],
                   currentEpisodeLink:
                       (_activeRequest ?? widget.request).normalizedLink,
+                  fallbackImageUrl: _cachedDetail?.backgroundImage ??
+                      _cachedDetail?.image ??
+                      (_activeRequest ?? widget.request).backgroundImage ??
+                      (_activeRequest ?? widget.request).image,
                   loading: _loadingEpisodes,
                   error: _episodesError,
                   onSelectEpisode: _selectEpisodeFromDrawer,
