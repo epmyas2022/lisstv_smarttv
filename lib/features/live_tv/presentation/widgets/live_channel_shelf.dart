@@ -120,9 +120,6 @@ class _LiveChannelShelfState extends State<LiveChannelShelf> {
             child: RepaintBoundary(
               child: ExcludeFocus(
                 excluding: !widget.visible,
-              child: FocusScope(
-                node: widget.shelfFocusScopeNode,
-                canRequestFocus: widget.visible,
                 child: Container(
                 padding: const EdgeInsets.fromLTRB(
                   AppConfig.tvOverscanHorizontal,
@@ -383,7 +380,6 @@ class _LiveChannelShelfState extends State<LiveChannelShelf> {
                   ],
                 ),
               ),
-            ),
             ),
             ),
           ),

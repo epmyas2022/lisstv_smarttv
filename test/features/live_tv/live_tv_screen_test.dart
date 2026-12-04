@@ -439,4 +439,44 @@ void main() {
       expect(FocusManager.instance.primaryFocus?.debugLabel, 'live_tv_shelf_primary');
     },
   );
+
+  testWidgets(
+    'revealing hidden HUD with ArrowRight after blind zap focuses shelf controls for interaction',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      when(() => repo.resolveStream('ch-1'))
+          .thenAnswer((_) async => _src(ch1, LiveStreamFormat.hls));
+      when(() => repo.resolveStream('ch-2'))
+          .thenAnswer((_) async => _src(ch2, LiveStreamFormat.hls));
+
+      await tester.pumpWidget(
+        buildApp(
+          factory: (uri, formatHint) => _FakeVideoPlayerController(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Hide HUD with Escape
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'live_tv_root');
+
+      // Blind zap down -> ch-2, HUD stays hidden
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      expect(find.text('02'), findsAtLeastNWidgets(1));
+
+      // Press ArrowRight -> reveals HUD AND moves focus into shelf primary control
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'live_tv_shelf_primary');
+
+      // Pressing Select now interacts with Anterior button and zaps back to ch-1
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(find.text('Canal 01'), findsOneWidget);
+    },
+  );
 }

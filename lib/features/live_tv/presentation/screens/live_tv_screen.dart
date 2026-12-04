@@ -544,7 +544,11 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
     } else {
       _scheduleHudHide();
       final primary = FocusManager.instance.primaryFocus;
-      if (primary == null || primary == _rootFocusNode) {
+      final stranded = primary == null ||
+          primary == _rootFocusNode ||
+          primary == _shelfScopeNode ||
+          primary == _navbarScopeNode;
+      if (stranded) {
         if (key == LogicalKeyboardKey.arrowUp ||
             key == LogicalKeyboardKey.arrowDown ||
             key == LogicalKeyboardKey.arrowLeft ||
@@ -745,7 +749,7 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
                       _retryFocusNode.requestFocus();
                     } else if (_navbarPrimaryNode.context != null &&
                         _navbarPrimaryNode.canRequestFocus) {
-                      _navbarPrimaryNode.requestFocus();
+                      _navbarScopeNode.requestFocus(_navbarPrimaryNode);
                     }
                   },
                 ),
