@@ -170,12 +170,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(latestQuery, 'CNN');
 
-      // Press ArrowDown while editing -> exits edit mode cleanly without closing guide
-      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      // Press Escape while editing -> exits edit mode cleanly without closing guide
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
       expect(closeCount, 0);
 
-      // Press Escape when not editing -> closes guide
+      // Press Escape again when not editing -> closes guide
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
       expect(closeCount, 1);
@@ -260,11 +260,17 @@ void main() {
       // Move right to Limpiar button and press Select -> clears query and restores focus to search box
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
       await tester.pumpAndSettle();
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'live_guide_clear_btn');
       await tester.sendKeyEvent(LogicalKeyboardKey.select);
       await tester.pumpAndSettle();
 
       expect(query, isEmpty);
       expect(FocusManager.instance.primaryFocus?.debugLabel, 'live_guide_search_box');
+
+      // Move right from empty search box -> focuses Cerrar button directly
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'live_guide_close_btn');
     },
   );
 }

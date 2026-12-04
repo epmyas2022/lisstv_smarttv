@@ -338,7 +338,7 @@ class _LiveChannelShelfState extends State<LiveChannelShelf> {
                     const SizedBox(height: 14),
                     // Row 3: 16:9 focusable horizontal channel rail
                     SizedBox(
-                      height: 166,
+                      height: 178,
                       child: widget.filteredChannels.isEmpty
                           ? const Align(
                               alignment: Alignment.centerLeft,
@@ -354,11 +354,12 @@ class _LiveChannelShelfState extends State<LiveChannelShelf> {
                               policy: ReadingOrderTraversalPolicy(),
                               child: ListView.separated(
                                 controller: _railController,
+                                clipBehavior: Clip.none,
                                 scrollDirection: Axis.horizontal,
                                 addAutomaticKeepAlives: false,
                                 padding: const EdgeInsets.symmetric(
-                                  vertical: 6,
-                                  horizontal: 2,
+                                  vertical: 10,
+                                  horizontal: 10,
                                 ),
                                 itemCount: widget.filteredChannels.length,
                                 separatorBuilder: (_, _) =>

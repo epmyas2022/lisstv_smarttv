@@ -53,6 +53,9 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
   final FocusNode _closeFocusNode = FocusNode(
     debugLabel: 'live_guide_close_btn',
   );
+  final FocusNode _clearFocusNode = FocusNode(
+    debugLabel: 'live_guide_clear_btn',
+  );
   final FocusNode _firstContentFocusNode = FocusNode(
     debugLabel: 'live_guide_first_content',
   );
@@ -103,29 +106,28 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
     _searchBoxFocusNode.dispose();
     _textFieldFocusNode.dispose();
     _closeFocusNode.dispose();
+    _clearFocusNode.dispose();
     _firstContentFocusNode.dispose();
     super.dispose();
   }
 
   void _onTextFieldFocusChange() {
-    if (!_textFieldFocusNode.hasFocus && _isEditingSearch && mounted) {
-      setState(() {
-        _isEditingSearch = false;
-        _textFieldFocusNode.canRequestFocus = false;
-      });
-    }
+    // Keep editing state until explicit submit or Back/Escape so Android TV IME
+    // (Gboard TV) can receive D-Pad input without flipping TextField to readOnly.
   }
 
   void _enterSearchEdit() {
-    if (_isEditingSearch) return;
-    setState(() {
-      _isEditingSearch = true;
-      _textFieldFocusNode.canRequestFocus = true;
-    });
+    if (!_isEditingSearch) {
+      setState(() {
+        _isEditingSearch = true;
+        _textFieldFocusNode.canRequestFocus = true;
+      });
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (_textFieldFocusNode.canRequestFocus) {
         _textFieldFocusNode.requestFocus();
+        SystemChannels.textInput.invokeMethod<void>('TextInput.show');
       }
     });
   }
@@ -163,11 +165,6 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
       } else {
         widget.onClose();
       }
-      return KeyEventResult.handled;
-    }
-
-    if (_isEditingSearch && key == LogicalKeyboardKey.arrowDown) {
-      _exitSearchEdit(moveToContent: true);
       return KeyEventResult.handled;
     }
 
@@ -235,6 +232,19 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
                                       return KeyEventResult.handled;
                                     }
                                     if (!_isEditingSearch &&
+                                        key == LogicalKeyboardKey.arrowRight) {
+                                      final target = widget.searchQuery.isNotEmpty &&
+                                              _clearFocusNode.context != null &&
+                                              _clearFocusNode.canRequestFocus
+                                          ? _clearFocusNode
+                                          : _closeFocusNode;
+                                      if (target.context != null &&
+                                          target.canRequestFocus) {
+                                        target.requestFocus();
+                                      }
+                                      return KeyEventResult.handled;
+                                    }
+                                    if (!_isEditingSearch &&
                                         key == LogicalKeyboardKey.arrowDown) {
                                       if (_canFocusFirstContent) {
                                         _firstContentFocusNode.requestFocus();
@@ -281,7 +291,6 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
                                               child: TextField(
                                                 controller: _textController,
                                                 focusNode: _textFieldFocusNode,
-                                                readOnly: !_isEditingSearch,
                                                 textInputAction:
                                                     TextInputAction.search,
                                                 style: const TextStyle(
@@ -315,8 +324,37 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
                               ),
                               if (widget.searchQuery.isNotEmpty) ...[
                                 const SizedBox(width: 8),
-                                TvFocusable(
-                                  ensureVisible: false,
+                                Focus(
+                                  skipTraversal: true,
+                                  onKeyEvent: (_, event) {
+                                    if (event is! KeyDownEvent) {
+                                      return KeyEventResult.ignored;
+                                    }
+                                    if (event.logicalKey ==
+                                        LogicalKeyboardKey.arrowLeft) {
+                                      if (_searchBoxFocusNode.canRequestFocus) {
+                                        _searchBoxFocusNode.requestFocus();
+                                      }
+                                      return KeyEventResult.handled;
+                                    }
+                                    if (event.logicalKey ==
+                                        LogicalKeyboardKey.arrowRight) {
+                                      if (_closeFocusNode.canRequestFocus) {
+                                        _closeFocusNode.requestFocus();
+                                      }
+                                      return KeyEventResult.handled;
+                                    }
+                                    if (event.logicalKey ==
+                                            LogicalKeyboardKey.arrowDown &&
+                                        _canFocusFirstContent) {
+                                      _firstContentFocusNode.requestFocus();
+                                      return KeyEventResult.handled;
+                                    }
+                                    return KeyEventResult.ignored;
+                                  },
+                                  child: TvFocusable(
+                                    focusNode: _clearFocusNode,
+                                    ensureVisible: false,
                                   focusScale: 1.08,
                                   focusBorderColor: Colors.transparent,
                                   focusBorderWidth: 0,
@@ -363,6 +401,7 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
                                     ),
                                   ),
                                 ),
+                                ),
                               ],
                             ],
                           ),
@@ -379,9 +418,35 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
                         ),
                       ),
                       const SizedBox(width: 16),
-                      TvFocusable(
-                        focusNode: _closeFocusNode,
-                        ensureVisible: false,
+                      Focus(
+                        skipTraversal: true,
+                        onKeyEvent: (_, event) {
+                          if (event is! KeyDownEvent) {
+                            return KeyEventResult.ignored;
+                          }
+                          if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
+                            final target = widget.searchQuery.isNotEmpty &&
+                                    _clearFocusNode.context != null &&
+                                    _clearFocusNode.canRequestFocus
+                                ? _clearFocusNode
+                                : _searchBoxFocusNode;
+                            if (target.context != null &&
+                                target.canRequestFocus) {
+                              target.requestFocus();
+                            }
+                            return KeyEventResult.handled;
+                          }
+                          if (event.logicalKey ==
+                                  LogicalKeyboardKey.arrowDown &&
+                              _canFocusFirstContent) {
+                            _firstContentFocusNode.requestFocus();
+                            return KeyEventResult.handled;
+                          }
+                          return KeyEventResult.ignored;
+                        },
+                        child: TvFocusable(
+                          focusNode: _closeFocusNode,
+                          ensureVisible: false,
                         focusScale: 1.06,
                         focusBorderColor: Colors.transparent,
                         focusBorderWidth: 0,
@@ -425,6 +490,7 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
                             ],
                           ),
                         ),
+                      ),
                       ),
                     ],
                   ),
@@ -473,6 +539,7 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
     }
 
     return GridView.builder(
+      clipBehavior: Clip.none,
       padding: const EdgeInsets.fromLTRB(
         AppConfig.tvOverscanHorizontal,
         24,
@@ -481,9 +548,9 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
       ),
       gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
         crossAxisCount: 5,
-        crossAxisSpacing: 18,
-        mainAxisSpacing: 20,
-        childAspectRatio: 1.25,
+        crossAxisSpacing: 20,
+        mainAxisSpacing: 22,
+        childAspectRatio: 1.15,
       ),
       itemCount: widget.searchResults.length,
       itemBuilder: (context, index) {
@@ -595,12 +662,13 @@ class _GuideCategoryShelf extends StatelessWidget {
         ),
         const SizedBox(height: 12),
         SizedBox(
-          height: 166,
+          height: 178,
           child: FocusTraversalGroup(
             policy: ReadingOrderTraversalPolicy(),
             child: ListView.separated(
+              clipBehavior: Clip.none,
               scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
+              padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 10),
               itemCount: channels.length,
               separatorBuilder: (_, _) => const SizedBox(width: 16),
               itemBuilder: (context, index) {
