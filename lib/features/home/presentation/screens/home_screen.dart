@@ -67,6 +67,7 @@ class HomeScreen extends ConsumerStatefulWidget {
     this.filter,
     required this.onNavigateFilter,
     required this.onOpenMyList,
+    this.onOpenLiveTv,
     required this.onOpenSearch,
     required this.onOpenProfile,
     required this.onOpenDetail,
@@ -76,6 +77,7 @@ class HomeScreen extends ConsumerStatefulWidget {
   final String? filter;
   final ValueChanged<String?> onNavigateFilter;
   final VoidCallback onOpenMyList;
+  final VoidCallback? onOpenLiveTv;
   final VoidCallback onOpenSearch;
   final VoidCallback onOpenProfile;
   final void Function(String link, String? provider) onOpenDetail;
@@ -276,6 +278,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         widget.onNavigateFilter('peliculas');
       case TvNavDestination.series:
         widget.onNavigateFilter('series');
+      case TvNavDestination.liveTv:
+        widget.onOpenLiveTv?.call();
       case TvNavDestination.myList:
         widget.onOpenMyList();
     }

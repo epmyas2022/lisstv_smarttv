@@ -112,4 +112,50 @@ void main() {
     final inicioText = tester.widget<Text>(find.text('Inicio'));
     expect(inicioText.style?.color, AppColors.background);
   });
+
+  testWidgets('renders En Vivo tab and invokes onSelectDestination with TvNavDestination.liveTv', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 720));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final repo = _MockCatalogRepo();
+    when(() => repo.getProviders()).thenAnswer(
+      (_) async => const ProvidersResult(
+        activeProvider: 'megadede',
+        providers: [
+          ProviderInfo(
+            id: 'megadede',
+            name: 'MegaDede',
+            enabled: true,
+            supportsMovies: true,
+            supportsSeries: true,
+          ),
+        ],
+      ),
+    );
+
+    TvNavDestination? selected;
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [catalogRepositoryProvider.overrideWithValue(repo)],
+        child: MaterialApp(
+          home: Scaffold(
+            body: TvTopNavbar(
+              activeDestination: TvNavDestination.liveTv,
+              onSelectDestination: (dest) => selected = dest,
+              onOpenSearch: () {},
+              onOpenProfile: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('En Vivo'), findsOneWidget);
+    await tester.tap(find.text('En Vivo'));
+    await tester.pump();
+    expect(selected, TvNavDestination.liveTv);
+  });
 }

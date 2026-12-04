@@ -21,12 +21,14 @@ class SearchScreen extends ConsumerStatefulWidget {
     super.key,
     required this.onNavigateFilter,
     required this.onOpenMyList,
+    this.onOpenLiveTv,
     required this.onOpenProfile,
     required this.onOpenDetail,
   });
 
   final ValueChanged<String?> onNavigateFilter;
   final VoidCallback onOpenMyList;
+  final VoidCallback? onOpenLiveTv;
   final VoidCallback onOpenProfile;
   final void Function(String link, String? provider) onOpenDetail;
 
@@ -182,6 +184,9 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                 }
                 if (dest == TvNavDestination.series) {
                   widget.onNavigateFilter('series');
+                }
+                if (dest == TvNavDestination.liveTv) {
+                  widget.onOpenLiveTv?.call();
                 }
                 if (dest == TvNavDestination.myList) widget.onOpenMyList();
               },

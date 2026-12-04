@@ -11,7 +11,7 @@ import 'package:lisstv_smarttv/core/widgets/layout/provider_selector_button.dart
 import 'package:lisstv_smarttv/features/auth/presentation/controllers/auth_controller.dart';
 import 'package:lisstv_smarttv/features/home/presentation/controllers/providers_controller.dart';
 
-enum TvNavDestination { home, movies, series, myList }
+enum TvNavDestination { home, movies, series, liveTv, myList }
 
 class TvTopNavbar extends ConsumerWidget {
   const TvTopNavbar({
@@ -118,6 +118,13 @@ class TvTopNavbar extends ConsumerWidget {
                               onSelectDestination(TvNavDestination.series),
                         ),
                       ],
+                      const SizedBox(width: 6),
+                      NavLinkItem(
+                        label: 'En Vivo',
+                        active: activeDestination == TvNavDestination.liveTv,
+                        onSelect: () =>
+                            onSelectDestination(TvNavDestination.liveTv),
+                      ),
                       const SizedBox(width: 6),
                       NavLinkItem(
                         label: 'Mi Lista',

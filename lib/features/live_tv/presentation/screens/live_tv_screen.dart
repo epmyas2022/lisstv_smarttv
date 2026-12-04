@@ -397,6 +397,8 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
         widget.onNavigateFilter('peliculas');
       case TvNavDestination.series:
         widget.onNavigateFilter('series');
+      case TvNavDestination.liveTv:
+        break;
       case TvNavDestination.myList:
         widget.onOpenMyList();
     }
@@ -560,7 +562,7 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
                       opacity: _effectiveHudVisible && !_guideOpen ? 1.0 : 0.0,
                       duration: const Duration(milliseconds: 240),
                       child: TvTopNavbar(
-                        activeDestination: null,
+                        activeDestination: TvNavDestination.liveTv,
                         navbarFocusScopeNode: _navbarScopeNode,
                         primaryFocusNode: _navbarPrimaryNode,
                         onSelectDestination: _handleNavDestination,
@@ -664,7 +666,7 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
       child: Column(
         children: [
           TvTopNavbar(
-            activeDestination: null,
+            activeDestination: TvNavDestination.liveTv,
             navbarFocusScopeNode: _navbarScopeNode,
             primaryFocusNode: _navbarPrimaryNode,
             onSelectDestination: _handleNavDestination,

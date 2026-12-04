@@ -7,6 +7,7 @@ import 'package:lisstv_smarttv/features/auth/presentation/controllers/auth_contr
 import 'package:lisstv_smarttv/features/auth/presentation/screens/login_screen.dart';
 import 'package:lisstv_smarttv/features/detail/presentation/screens/detail_screen.dart';
 import 'package:lisstv_smarttv/features/home/presentation/screens/home_screen.dart';
+import 'package:lisstv_smarttv/features/live_tv/presentation/screens/live_tv_screen.dart';
 import 'package:lisstv_smarttv/features/my_list/presentation/screens/my_list_screen.dart';
 import 'package:lisstv_smarttv/features/player/domain/entities/playback_request.dart';
 import 'package:lisstv_smarttv/features/player/presentation/screens/player_screen.dart';
@@ -144,6 +145,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
                 }
               },
               onOpenMyList: () => context.go(AppRoutes.myList),
+              onOpenLiveTv: () => context.go(AppRoutes.liveTv),
               onOpenSearch: () => context.go(AppRoutes.search),
               onOpenProfile: () => context.push(AppRoutes.profile),
               onOpenDetail: (link, provider) => context.push(
@@ -167,6 +169,23 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         },
       ),
       GoRoute(
+        path: AppRoutes.liveTv,
+        pageBuilder: (context, state) => _cinemaPage(
+          state,
+          LiveTvScreen(
+            onNavigateFilter: (f) => context.go(
+              f == null ? AppRoutes.home : '${AppRoutes.home}?filter=$f',
+            ),
+            onOpenMyList: () => context.go(AppRoutes.myList),
+            onOpenSearch: () => context.go(AppRoutes.search),
+            onOpenProfile: () async {
+              await context.push(AppRoutes.profile);
+            },
+            onBack: () => context.go(AppRoutes.home),
+          ),
+        ),
+      ),
+      GoRoute(
         path: AppRoutes.myList,
         pageBuilder: (context, state) => _cinemaPage(
           state,
@@ -174,6 +193,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             onNavigateFilter: (f) => context.go(
               f == null ? AppRoutes.home : '${AppRoutes.home}?filter=$f',
             ),
+            onOpenLiveTv: () => context.go(AppRoutes.liveTv),
             onOpenSearch: () => context.go(AppRoutes.search),
             onOpenProfile: () => context.push(AppRoutes.profile),
             onOpenDetail: (link, provider) => context.push(
@@ -198,6 +218,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
               f == null ? AppRoutes.home : '${AppRoutes.home}?filter=$f',
             ),
             onOpenMyList: () => context.go(AppRoutes.myList),
+            onOpenLiveTv: () => context.go(AppRoutes.liveTv),
             onOpenProfile: () => context.push(AppRoutes.profile),
             onOpenDetail: (link, provider) => context.push(
               Uri(

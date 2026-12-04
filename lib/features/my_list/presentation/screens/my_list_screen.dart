@@ -13,12 +13,14 @@ class MyListScreen extends ConsumerStatefulWidget {
   const MyListScreen({
     super.key,
     required this.onNavigateFilter,
+    this.onOpenLiveTv,
     required this.onOpenSearch,
     required this.onOpenProfile,
     required this.onOpenDetail,
   });
 
   final ValueChanged<String?> onNavigateFilter;
+  final VoidCallback? onOpenLiveTv;
   final VoidCallback onOpenSearch;
   final VoidCallback onOpenProfile;
   final void Function(String link, String? provider) onOpenDetail;
@@ -96,6 +98,9 @@ class _MyListScreenState extends ConsumerState<MyListScreen> {
                 }
                 if (dest == TvNavDestination.series) {
                   widget.onNavigateFilter('series');
+                }
+                if (dest == TvNavDestination.liveTv) {
+                  widget.onOpenLiveTv?.call();
                 }
               },
               onOpenSearch: widget.onOpenSearch,
