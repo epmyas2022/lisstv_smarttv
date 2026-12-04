@@ -117,8 +117,9 @@ class _LiveChannelShelfState extends State<LiveChannelShelf> {
             opacity: widget.visible ? 1.0 : 0.0,
             duration: const Duration(milliseconds: 240),
             curve: Curves.easeOutCubic,
-            child: ExcludeFocus(
-              excluding: !widget.visible,
+            child: RepaintBoundary(
+              child: ExcludeFocus(
+                excluding: !widget.visible,
               child: FocusScope(
                 node: widget.shelfFocusScopeNode,
                 canRequestFocus: widget.visible,
@@ -354,6 +355,7 @@ class _LiveChannelShelfState extends State<LiveChannelShelf> {
                               child: ListView.separated(
                                 controller: _railController,
                                 scrollDirection: Axis.horizontal,
+                                addAutomaticKeepAlives: false,
                                 padding: const EdgeInsets.symmetric(
                                   vertical: 6,
                                   horizontal: 2,
@@ -379,6 +381,7 @@ class _LiveChannelShelfState extends State<LiveChannelShelf> {
                   ],
                 ),
               ),
+            ),
             ),
             ),
           ),

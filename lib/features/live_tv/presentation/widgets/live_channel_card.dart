@@ -40,7 +40,8 @@ class _LiveChannelCardState extends State<LiveChannelCard> {
     final channel = widget.channel;
     final hasLogo = channel.logo.trim().isNotEmpty;
 
-    final card = TvFocusable(
+    final card = RepaintBoundary(
+      child: TvFocusable(
       focusNode: widget.focusNode,
       focusScale: 1.05,
       focusBorderColor: Colors.transparent,
@@ -79,15 +80,15 @@ class _LiveChannelCardState extends State<LiveChannelCard> {
                         : const Color(0x1FFFFFFF),
                     width: _focused || widget.isActive ? 2.0 : 1.0,
                   ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(
-                        alpha: _focused || widget.isActive ? 0.72 : 0.45,
-                      ),
-                      blurRadius: _focused || widget.isActive ? 28 : 18,
-                      offset: const Offset(0, 10),
-                    ),
-                  ],
+                  boxShadow: _focused || widget.isActive
+                      ? const [
+                          BoxShadow(
+                            color: Color(0xB3000000),
+                            blurRadius: 20,
+                            offset: Offset(0, 8),
+                          ),
+                        ]
+                      : null,
                 ),
                 child: ClipRRect(
                   borderRadius: const BorderRadius.all(Radius.circular(12)),
@@ -135,6 +136,10 @@ class _LiveChannelCardState extends State<LiveChannelCard> {
                                 ? CachedNetworkImage(
                                     imageUrl: channel.logo,
                                     fit: BoxFit.contain,
+                                    memCacheWidth: 240,
+                                    memCacheHeight: 160,
+                                    fadeInDuration:
+                                        const Duration(milliseconds: 120),
                                     placeholder: (_, _) =>
                                         const _FallbackLogoImage(),
                                     errorWidget: (_, _, _) =>
@@ -250,6 +255,7 @@ class _LiveChannelCardState extends State<LiveChannelCard> {
             ),
           ],
         ),
+      ),
       ),
     );
 

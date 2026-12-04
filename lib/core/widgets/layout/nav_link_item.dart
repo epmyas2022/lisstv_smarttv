@@ -48,7 +48,7 @@ class _NavLinkItemState extends State<NavLinkItem> {
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 160),
         curve: Curves.easeOutCubic,
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         decoration: BoxDecoration(
           color: _focused ? Colors.white : Colors.transparent,
           borderRadius: const BorderRadius.all(Radius.circular(999)),
@@ -69,7 +69,7 @@ class _NavLinkItemState extends State<NavLinkItem> {
               widget.label,
               style: AppTypography.ui(
                 color: textColor,
-                fontSize: 15.5,
+                fontSize: 14,
                 fontWeight: _focused
                     ? FontWeight.w800
                     : (widget.active ? FontWeight.w700 : FontWeight.w600),

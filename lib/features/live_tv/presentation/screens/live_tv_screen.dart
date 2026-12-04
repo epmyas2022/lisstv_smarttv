@@ -38,6 +38,7 @@ class LiveTvScreen extends ConsumerStatefulWidget {
     required this.onBack,
     this.controllerFactory,
     this.videoBuilder,
+    this.zapDebounceDuration = const Duration(milliseconds: 280),
   });
 
   final ValueChanged<String?> onNavigateFilter;
@@ -47,6 +48,7 @@ class LiveTvScreen extends ConsumerStatefulWidget {
   final VoidCallback onBack;
   final LiveVideoControllerFactory? controllerFactory;
   final LiveVideoWidgetBuilder? videoBuilder;
+  final Duration zapDebounceDuration;
 
   @override
   ConsumerState<LiveTvScreen> createState() => _LiveTvScreenState();
@@ -88,6 +90,8 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
 
   Timer? _hudTimer;
   Timer? _zapToastTimer;
+  Timer? _zapDebounceTimer;
+  final Map<String, LiveStreamSource> _streamCache = {};
 
   bool get _shouldKeepHudOpen =>
       !_isPlaying || _playerError != null || _guideOpen;
@@ -106,7 +110,8 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
     WidgetsBinding.instance.removeObserver(this);
     _hudTimer?.cancel();
     _zapToastTimer?.cancel();
-    _disposeVideoController();
+    _zapDebounceTimer?.cancel();
+    _disposeVideoController(deferNativeRelease: false);
     _rootFocusNode.dispose();
     _navbarScopeNode.dispose();
     _navbarPrimaryNode.dispose();
@@ -141,12 +146,25 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
     }
   }
 
-  void _disposeVideoController() {
+  void _disposeVideoController({bool deferNativeRelease = true}) {
     final old = _videoController;
     _videoController = null;
     if (old != null) {
       old.removeListener(_onVideoTick);
-      unawaited(old.dispose());
+      if (deferNativeRelease && widget.controllerFactory == null) {
+        if (old.value.isInitialized) {
+          unawaited(old.setVolume(0.0));
+          unawaited(old.pause());
+        }
+        unawaited(
+          Future<void>.delayed(
+            const Duration(milliseconds: 50),
+            () => old.dispose(),
+          ),
+        );
+      } else {
+        unawaited(old.dispose());
+      }
     }
   }
 
@@ -216,8 +234,27 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
     }
 
     try {
-      final repo = ref.read(liveTvRepositoryProvider);
-      final source = await repo.resolveStream(channel.id);
+      LiveStreamSource? source;
+      if (!isSilentRetry) {
+        final cached = _streamCache[channel.id];
+        final expiresAt = cached?.expiresAt;
+        final isFresh = cached != null &&
+            (expiresAt == null ||
+                expiresAt.isAfter(
+                  DateTime.now().toUtc().add(const Duration(minutes: 5)),
+                ));
+        if (isFresh) {
+          source = cached;
+        }
+      } else {
+        _streamCache.remove(channel.id);
+      }
+
+      if (source == null) {
+        final repo = ref.read(liveTvRepositoryProvider);
+        source = await repo.resolveStream(channel.id);
+        _streamCache[channel.id] = source;
+      }
 
       if (!mounted || generation != _playbackGeneration) return;
 
@@ -265,6 +302,7 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
       _scheduleHudHide();
     } catch (err) {
       if (!mounted || generation != _playbackGeneration) return;
+      _streamCache.remove(channel.id);
 
       if (!_silentRetryAttempted) {
         _silentRetryAttempted = true;
@@ -333,6 +371,7 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
   }
 
   void _handleSelectChannel(LiveChannel channel, {bool silentHud = false}) {
+    _zapDebounceTimer?.cancel();
     ref.read(liveTvControllerProvider.notifier).selectChannel(channel);
     _tunedChannelId = channel.id;
     unawaited(_tuneChannel(channel, isSilentRetry: false));
@@ -347,7 +386,23 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
     final next = ref.read(liveTvControllerProvider.notifier).zapByOffset(offset);
     if (next == null) return;
     _tunedChannelId = next.id;
-    unawaited(_tuneChannel(next, isSilentRetry: false));
+    _zapDebounceTimer?.cancel();
+    if (widget.zapDebounceDuration == Duration.zero) {
+      unawaited(_tuneChannel(next, isSilentRetry: false));
+    } else {
+      // Update UI & toast immediately, debounce ExoPlayer teardown/init on rapid zaps.
+      _playbackGeneration++;
+      _disposeVideoController();
+      setState(() {
+        _isTuning = true;
+        _isPlaying = false;
+        _playerError = null;
+      });
+      _zapDebounceTimer = Timer(widget.zapDebounceDuration, () {
+        if (!mounted || _tunedChannelId != next.id) return;
+        unawaited(_tuneChannel(next, isSilentRetry: false));
+      });
+    }
     if (silentHud) {
       _flashZapToast(next);
     } else {
@@ -729,10 +784,12 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
     final size = ctrl.value.size;
     final aspect =
         (size.width > 0 && size.height > 0) ? size.width / size.height : 16 / 9;
-    return Center(
-      child: AspectRatio(
-        aspectRatio: aspect,
-        child: VideoPlayer(ctrl),
+    return RepaintBoundary(
+      child: Center(
+        child: AspectRatio(
+          aspectRatio: aspect,
+          child: VideoPlayer(ctrl),
+        ),
       ),
     );
   }

@@ -154,6 +154,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('En Vivo'), findsOneWidget);
+    expect(find.text('MegaDede'), findsNothing);
     await tester.tap(find.text('En Vivo'));
     await tester.pump();
     expect(selected, TvNavDestination.liveTv);

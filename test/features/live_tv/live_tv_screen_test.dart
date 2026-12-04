@@ -137,6 +137,7 @@ void main() {
   Widget buildApp({
     required LiveVideoControllerFactory factory,
     VoidCallback? onBack,
+    Duration zapDebounceDuration = Duration.zero,
   }) {
     return ProviderScope(
       overrides: [
@@ -153,6 +154,7 @@ void main() {
           onBack: onBack ?? () {},
           controllerFactory: factory,
           videoBuilder: (_, _) => const SizedBox.expand(),
+          zapDebounceDuration: zapDebounceDuration,
         ),
       ),
     );
@@ -362,6 +364,50 @@ void main() {
 
       expect(find.text('Reintentar'), findsOneWidget);
       expect(FocusManager.instance.primaryFocus?.debugLabel, 'live_tv_retry');
+    },
+  );
+
+  testWidgets(
+    'debounces rapid zapping and reuses cached stream URL when returning to a channel',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      when(() => repo.resolveStream('ch-1')).thenAnswer(
+        (_) async => LiveStreamSource(
+          channelId: 'ch-1',
+          number: 1,
+          name: 'ESPN',
+          group: 'Deportes',
+          logo: '',
+          format: LiveStreamFormat.hls,
+          mimeType: 'application/vnd.apple.mpegurl',
+          url: 'https://lisstv.isaacdev.site/api/live/stream?t=ch-1&kind=entry&raw=1',
+          relativeUrl: '/api/live/stream?t=ch-1&kind=entry&raw=1',
+          expiresAt: DateTime.now().toUtc().add(const Duration(hours: 6)),
+        ),
+      );
+      when(() => repo.resolveStream('ch-2'))
+          .thenAnswer((_) async => _src(ch2, LiveStreamFormat.hls));
+
+      await tester.pumpWidget(
+        buildApp(
+          factory: (uri, formatHint) => _FakeVideoPlayerController(),
+          zapDebounceDuration: const Duration(milliseconds: 280),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Rapid double zap: ch-1 -> ch-2 -> ch-1 within debounce window
+      await tester.sendKeyEvent(LogicalKeyboardKey.pageDown);
+      await tester.pump(const Duration(milliseconds: 80));
+      await tester.sendKeyEvent(LogicalKeyboardKey.pageDown);
+      await tester.pump(const Duration(milliseconds: 320));
+      await tester.pumpAndSettle();
+
+      // ch-2 was skipped by debounce; ch-1 was served from cache without a 2nd network call
+      verifyNever(() => repo.resolveStream('ch-2'));
+      verify(() => repo.resolveStream('ch-1')).called(1);
     },
   );
 }

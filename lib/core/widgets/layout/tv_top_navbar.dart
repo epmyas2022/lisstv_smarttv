@@ -85,11 +85,11 @@ class TvTopNavbar extends ConsumerWidget {
               _NavbarBrandButton(
                 onSelect: () => onSelectDestination(TvNavDestination.home),
               ),
-              const SizedBox(width: 24),
+              const SizedBox(width: 16),
               Expanded(
                 child: SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -101,7 +101,7 @@ class TvTopNavbar extends ConsumerWidget {
                             onSelectDestination(TvNavDestination.home),
                       ),
                       if (supportsMovies) ...[
-                        const SizedBox(width: 6),
+                        const SizedBox(width: 4),
                         NavLinkItem(
                           label: 'Películas',
                           active: activeDestination == TvNavDestination.movies,
@@ -110,7 +110,7 @@ class TvTopNavbar extends ConsumerWidget {
                         ),
                       ],
                       if (supportsSeries) ...[
-                        const SizedBox(width: 6),
+                        const SizedBox(width: 4),
                         NavLinkItem(
                           label: 'Series',
                           active: activeDestination == TvNavDestination.series,
@@ -118,14 +118,14 @@ class TvTopNavbar extends ConsumerWidget {
                               onSelectDestination(TvNavDestination.series),
                         ),
                       ],
-                      const SizedBox(width: 6),
+                      const SizedBox(width: 4),
                       NavLinkItem(
                         label: 'En Vivo',
                         active: activeDestination == TvNavDestination.liveTv,
                         onSelect: () =>
                             onSelectDestination(TvNavDestination.liveTv),
                       ),
-                      const SizedBox(width: 6),
+                      const SizedBox(width: 4),
                       NavLinkItem(
                         label: 'Mi Lista',
                         active: activeDestination == TvNavDestination.myList,
@@ -136,9 +136,11 @@ class TvTopNavbar extends ConsumerWidget {
                   ),
                 ),
               ),
-              const SizedBox(width: 16),
-              const ProviderSelectorButton(),
               const SizedBox(width: 12),
+              if (activeDestination != TvNavDestination.liveTv) ...[
+                const ProviderSelectorButton(),
+                const SizedBox(width: 12),
+              ],
               _NavbarIconButton(
                 icon: Icons.search_rounded,
                 tooltip: 'Buscar',
@@ -196,7 +198,7 @@ class _NavbarBrandButtonState extends State<_NavbarBrandButton> {
             width: 1.5,
           ),
         ),
-        child: const BrandWordmark(fontSize: 26),
+        child: const BrandWordmark(fontSize: 23),
       ),
     );
   }
