@@ -14,6 +14,7 @@ import 'package:lisstv_smarttv/features/live_tv/presentation/widgets/live_channe
 import 'package:lisstv_smarttv/features/live_tv/presentation/widgets/live_guide_overlay.dart';
 import 'package:lisstv_smarttv/features/live_tv/presentation/widgets/live_player_status_overlay.dart';
 import 'package:lisstv_smarttv/features/live_tv/presentation/widgets/live_zap_toast.dart';
+import 'package:lisstv_smarttv/platform/tv_launcher/tv_launcher_providers.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:video_player/video_player.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
@@ -463,6 +464,14 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
     });
   }
 
+  Future<void> _startGuideVoiceSearch() async {
+    final spoken = await ref.read(tvLauncherBridgeProvider).startVoiceSearch();
+    if (!mounted) return;
+    if (spoken != null && spoken.trim().isNotEmpty) {
+      ref.read(liveTvControllerProvider.notifier).setSearchQuery(spoken.trim());
+    }
+  }
+
   Future<void> _handleOpenProfile() async {
     final ctrl = _videoController;
     final wasPlaying = ctrl != null && ctrl.value.isInitialized && ctrl.value.isPlaying;
@@ -772,6 +781,7 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
                       onSearchChanged: (q) => ref
                           .read(liveTvControllerProvider.notifier)
                           .setSearchQuery(q),
+                      onVoiceSearch: () => unawaited(_startGuideVoiceSearch()),
                       onSelectChannel: (ch) =>
                           _handleSelectChannel(ch, silentHud: false),
                       onToggleFavorite: (id) => unawaited(

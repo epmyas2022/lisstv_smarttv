@@ -1,7 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:lisstv_smarttv/app/config/app_config.dart';
+import 'package:lisstv_smarttv/app/theme/app_colors.dart';
 import 'package:lisstv_smarttv/core/widgets/focus/tv_focusable.dart';
-import 'package:lisstv_smarttv/core/widgets/input/tv_onscreen_keyboard.dart';
 import 'package:lisstv_smarttv/features/live_tv/domain/entities/live_channel.dart';
 import 'package:lisstv_smarttv/features/live_tv/presentation/widgets/live_channel_card.dart';
 import 'package:material_ui/material_ui.dart';
@@ -21,6 +21,7 @@ class LiveGuideOverlay extends StatefulWidget {
     required this.onSelectChannel,
     required this.onToggleFavorite,
     required this.onClose,
+    this.onVoiceSearch,
   });
 
   final List<LiveChannel> channels;
@@ -35,12 +36,19 @@ class LiveGuideOverlay extends StatefulWidget {
   final ValueChanged<LiveChannel> onSelectChannel;
   final ValueChanged<String> onToggleFavorite;
   final VoidCallback onClose;
+  final VoidCallback? onVoiceSearch;
 
   @override
   State<LiveGuideOverlay> createState() => _LiveGuideOverlayState();
 }
 
 class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
+  static const _letters = [
+    'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M',
+    'N', 'Ñ', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z',
+  ];
+  static const _numbers = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
+
   final FocusScopeNode _guideScopeNode = FocusScopeNode(
     debugLabel: 'live_guide_scope',
   );
@@ -49,6 +57,9 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
   );
   final FocusNode _keyboardFirstKeyNode = FocusNode(
     debugLabel: 'live_guide_keyboard_first',
+  );
+  final FocusNode _micFocusNode = FocusNode(
+    debugLabel: 'live_guide_mic_btn',
   );
   final FocusNode _clearFocusNode = FocusNode(
     debugLabel: 'live_guide_clear_btn',
@@ -61,7 +72,9 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
   );
 
   late bool _showKeyboard;
+  bool _numberMode = false;
   bool _searchBoxFocused = false;
+  bool _micFocused = false;
   bool _closeFocused = false;
   bool _clearFocused = false;
 
@@ -95,6 +108,7 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
     _guideScopeNode.dispose();
     _searchBoxFocusNode.dispose();
     _keyboardFirstKeyNode.dispose();
+    _micFocusNode.dispose();
     _clearFocusNode.dispose();
     _closeFocusNode.dispose();
     _firstContentFocusNode.dispose();
@@ -148,6 +162,44 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
     widget.onClose();
   }
 
+  void _moveDownFromTopBar() {
+    if (_showKeyboard &&
+        _keyboardFirstKeyNode.context != null &&
+        _keyboardFirstKeyNode.canRequestFocus) {
+      _keyboardFirstKeyNode.requestFocus();
+    } else if (_canFocusFirstContent) {
+      _firstContentFocusNode.requestFocus();
+    }
+  }
+
+  FocusNode _nextRightFromSearch() {
+    if (widget.searchQuery.isNotEmpty &&
+        _clearFocusNode.context != null &&
+        _clearFocusNode.canRequestFocus) {
+      return _clearFocusNode;
+    }
+    if (widget.onVoiceSearch != null &&
+        _micFocusNode.context != null &&
+        _micFocusNode.canRequestFocus) {
+      return _micFocusNode;
+    }
+    return _closeFocusNode;
+  }
+
+  FocusNode _nextLeftFromClose() {
+    if (widget.onVoiceSearch != null &&
+        _micFocusNode.context != null &&
+        _micFocusNode.canRequestFocus) {
+      return _micFocusNode;
+    }
+    if (widget.searchQuery.isNotEmpty &&
+        _clearFocusNode.context != null &&
+        _clearFocusNode.canRequestFocus) {
+      return _clearFocusNode;
+    }
+    return _searchBoxFocusNode;
+  }
+
   KeyEventResult _handleScopeKeyEvent(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     final key = event.logicalKey;
@@ -185,7 +237,7 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
                 AppConfig.tvOverscanHorizontal,
                 AppConfig.tvOverscanVertical,
                 AppConfig.tvOverscanHorizontal,
-                16,
+                14,
               ),
               decoration: const BoxDecoration(
                 color: Color(0xE6090A0D),
@@ -197,7 +249,7 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
                 policy: ReadingOrderTraversalPolicy(),
                 child: Row(
                   children: [
-                    // Search display pill (opens/focuses digital TV keyboard on Select)
+                    // Search display pill (toggles Apple TV horizontal keyboard strip)
                     Expanded(
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(maxWidth: 560),
@@ -224,13 +276,7 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
                                     return KeyEventResult.handled;
                                   }
                                   if (key == LogicalKeyboardKey.arrowRight) {
-                                    final target =
-                                        widget.searchQuery.isNotEmpty &&
-                                                _clearFocusNode.context !=
-                                                    null &&
-                                                _clearFocusNode.canRequestFocus
-                                            ? _clearFocusNode
-                                            : _closeFocusNode;
+                                    final target = _nextRightFromSearch();
                                     if (target.context != null &&
                                         target.canRequestFocus) {
                                       target.requestFocus();
@@ -238,13 +284,7 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
                                     return KeyEventResult.handled;
                                   }
                                   if (key == LogicalKeyboardKey.arrowDown) {
-                                    if (_showKeyboard &&
-                                        _keyboardFirstKeyNode.context != null &&
-                                        _keyboardFirstKeyNode.canRequestFocus) {
-                                      _keyboardFirstKeyNode.requestFocus();
-                                    } else if (_canFocusFirstContent) {
-                                      _firstContentFocusNode.requestFocus();
-                                    }
+                                    _moveDownFromTopBar();
                                     return KeyEventResult.handled;
                                   }
                                   return KeyEventResult.ignored;
@@ -327,15 +367,20 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
                                   }
                                   if (event.logicalKey ==
                                       LogicalKeyboardKey.arrowRight) {
-                                    if (_closeFocusNode.canRequestFocus) {
-                                      _closeFocusNode.requestFocus();
+                                    final target =
+                                        widget.onVoiceSearch != null &&
+                                                _micFocusNode.context != null &&
+                                                _micFocusNode.canRequestFocus
+                                            ? _micFocusNode
+                                            : _closeFocusNode;
+                                    if (target.canRequestFocus) {
+                                      target.requestFocus();
                                     }
                                     return KeyEventResult.handled;
                                   }
                                   if (event.logicalKey ==
-                                          LogicalKeyboardKey.arrowDown &&
-                                      _canFocusFirstContent) {
-                                    _firstContentFocusNode.requestFocus();
+                                      LogicalKeyboardKey.arrowDown) {
+                                    _moveDownFromTopBar();
                                     return KeyEventResult.handled;
                                   }
                                   return KeyEventResult.ignored;
@@ -390,6 +435,84 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
                                 ),
                               ),
                             ],
+                            if (widget.onVoiceSearch != null) ...[
+                              const SizedBox(width: 8),
+                              Focus(
+                                skipTraversal: true,
+                                onKeyEvent: (_, event) {
+                                  if (event is! KeyDownEvent) {
+                                    return KeyEventResult.ignored;
+                                  }
+                                  if (event.logicalKey ==
+                                      LogicalKeyboardKey.arrowLeft) {
+                                    final target =
+                                        widget.searchQuery.isNotEmpty &&
+                                                _clearFocusNode.context !=
+                                                    null &&
+                                                _clearFocusNode.canRequestFocus
+                                            ? _clearFocusNode
+                                            : _searchBoxFocusNode;
+                                    if (target.canRequestFocus) {
+                                      target.requestFocus();
+                                    }
+                                    return KeyEventResult.handled;
+                                  }
+                                  if (event.logicalKey ==
+                                      LogicalKeyboardKey.arrowRight) {
+                                    if (_closeFocusNode.canRequestFocus) {
+                                      _closeFocusNode.requestFocus();
+                                    }
+                                    return KeyEventResult.handled;
+                                  }
+                                  if (event.logicalKey ==
+                                      LogicalKeyboardKey.arrowDown) {
+                                    _moveDownFromTopBar();
+                                    return KeyEventResult.handled;
+                                  }
+                                  return KeyEventResult.ignored;
+                                },
+                                child: TvFocusable(
+                                  focusNode: _micFocusNode,
+                                  ensureVisible: false,
+                                  focusScale: 1.08,
+                                  focusBorderColor: Colors.transparent,
+                                  focusBorderWidth: 0,
+                                  borderRadius: const BorderRadius.all(
+                                    Radius.circular(999),
+                                  ),
+                                  onFocusChange: (f) {
+                                    if (_micFocused != f) {
+                                      setState(() => _micFocused = f);
+                                    }
+                                  },
+                                  onSelect: widget.onVoiceSearch!,
+                                  child: Container(
+                                    width: 40,
+                                    height: 40,
+                                    alignment: Alignment.center,
+                                    decoration: BoxDecoration(
+                                      color: _micFocused
+                                          ? Colors.white
+                                          : const Color(0x18FFFFFF),
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                        color: _micFocused
+                                            ? Colors.white
+                                            : const Color(0x26FFFFFF),
+                                        width: _micFocused ? 2 : 1,
+                                      ),
+                                    ),
+                                    child: Icon(
+                                      Icons.mic_rounded,
+                                      size: 18,
+                                      color: _micFocused
+                                          ? AppColors.background
+                                          : Colors.white,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
                           ],
                         ),
                       ),
@@ -412,20 +535,15 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
                           return KeyEventResult.ignored;
                         }
                         if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
-                          final target = widget.searchQuery.isNotEmpty &&
-                                  _clearFocusNode.context != null &&
-                                  _clearFocusNode.canRequestFocus
-                              ? _clearFocusNode
-                              : _searchBoxFocusNode;
+                          final target = _nextLeftFromClose();
                           if (target.context != null &&
                               target.canRequestFocus) {
                             target.requestFocus();
                           }
                           return KeyEventResult.handled;
                         }
-                        if (event.logicalKey == LogicalKeyboardKey.arrowDown &&
-                            _canFocusFirstContent) {
-                          _firstContentFocusNode.requestFocus();
+                        if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
+                          _moveDownFromTopBar();
                           return KeyEventResult.handled;
                         }
                         return KeyEventResult.ignored;
@@ -464,8 +582,11 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
                           child: const Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(Icons.close_rounded,
-                                  size: 16, color: Colors.white),
+                              Icon(
+                                Icons.close_rounded,
+                                size: 16,
+                                color: Colors.white,
+                              ),
                               SizedBox(width: 6),
                               Text(
                                 'Cerrar',
@@ -484,53 +605,13 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
                 ),
               ),
             ),
-            // Body: optional inline TV keyboard on left + channels/results on right
+            // Apple TV sleek horizontal frosted keyboard strip (~48px)
+            if (_showKeyboard) _buildHorizontalKeyboardStrip(),
+            // Full-width Guide Content
             Expanded(
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (_showKeyboard)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(
-                        AppConfig.tvOverscanHorizontal,
-                        20,
-                        0,
-                        AppConfig.tvOverscanVertical,
-                      ),
-                      child: SizedBox(
-                        width: 310,
-                        child: TvOnscreenKeyboard(
-                          compact: true,
-                          submitLabel: 'Ver',
-                          firstKeyFocusNode: _keyboardFirstKeyNode,
-                          onChar: _appendChar,
-                          onBackspace: _backspace,
-                          onClear: _clearQuery,
-                          onSubmit: () => _closeKeyboard(moveToContent: true),
-                          onMoveUpFromTopRow: () {
-                            if (_searchBoxFocusNode.context != null &&
-                                _searchBoxFocusNode.canRequestFocus) {
-                              _searchBoxFocusNode.requestFocus();
-                            }
-                          },
-                          onMoveRightFromEnd: () {
-                            if (_canFocusFirstContent) {
-                              _firstContentFocusNode.requestFocus();
-                            }
-                          },
-                        ),
-                      ),
-                    ),
-                  Expanded(
-                    child: isSearching
-                        ? _buildSearchResults(
-                            trimmed,
-                            crossAxisCount: _showKeyboard ? 3 : 5,
-                          )
-                        : _buildGroupedShelves(groupedEntries),
-                  ),
-                ],
-              ),
+              child: isSearching
+                  ? _buildSearchResults(trimmed)
+                  : _buildGroupedShelves(groupedEntries),
             ),
           ],
         ),
@@ -538,7 +619,116 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
     );
   }
 
-  Widget _buildSearchResults(String trimmed, {required int crossAxisCount}) {
+  Widget _buildHorizontalKeyboardStrip() {
+    final keys = _numberMode ? _numbers : _letters;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        AppConfig.tvOverscanHorizontal,
+        12,
+        AppConfig.tvOverscanHorizontal,
+        4,
+      ),
+      child: Container(
+        height: 48,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        decoration: BoxDecoration(
+          color: const Color(0xB31C1C20),
+          borderRadius: const BorderRadius.all(Radius.circular(14)),
+          border: Border.all(color: const Color(0x1FFFFFFF)),
+        ),
+        child: FocusTraversalGroup(
+          policy: ReadingOrderTraversalPolicy(),
+          child: Row(
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  clipBehavior: Clip.none,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (var i = 0; i < keys.length; i++) ...[
+                        _AppleTvKeyTile(
+                          focusNode: i == 0 ? _keyboardFirstKeyNode : null,
+                          label: keys[i],
+                          onSelect: () => _appendChar(keys[i].toLowerCase()),
+                          onMoveUp: () {
+                            if (_searchBoxFocusNode.context != null &&
+                                _searchBoxFocusNode.canRequestFocus) {
+                              _searchBoxFocusNode.requestFocus();
+                            }
+                          },
+                          onMoveDown: () {
+                            if (_canFocusFirstContent) {
+                              _firstContentFocusNode.requestFocus();
+                            }
+                          },
+                        ),
+                        if (i < keys.length - 1) const SizedBox(width: 2),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Container(width: 1, height: 22, color: const Color(0x26FFFFFF)),
+              const SizedBox(width: 8),
+              _AppleTvKeyTile(
+                label: _numberMode ? 'ABC' : '123',
+                wide: true,
+                onSelect: () => setState(() => _numberMode = !_numberMode),
+                onMoveUp: () {
+                  if (_searchBoxFocusNode.canRequestFocus) {
+                    _searchBoxFocusNode.requestFocus();
+                  }
+                },
+                onMoveDown: () {
+                  if (_canFocusFirstContent) {
+                    _firstContentFocusNode.requestFocus();
+                  }
+                },
+              ),
+              const SizedBox(width: 4),
+              _AppleTvKeyTile(
+                icon: Icons.space_bar_rounded,
+                semanticLabel: 'Espacio',
+                onSelect: () => _appendChar(' '),
+                onMoveUp: () {
+                  if (_searchBoxFocusNode.canRequestFocus) {
+                    _searchBoxFocusNode.requestFocus();
+                  }
+                },
+                onMoveDown: () {
+                  if (_canFocusFirstContent) {
+                    _firstContentFocusNode.requestFocus();
+                  }
+                },
+              ),
+              const SizedBox(width: 4),
+              _AppleTvKeyTile(
+                icon: Icons.backspace_outlined,
+                semanticLabel: 'Borrar',
+                onSelect: _backspace,
+                onMoveUp: () {
+                  if (_searchBoxFocusNode.canRequestFocus) {
+                    _searchBoxFocusNode.requestFocus();
+                  }
+                },
+                onMoveDown: () {
+                  if (_canFocusFirstContent) {
+                    _firstContentFocusNode.requestFocus();
+                  }
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSearchResults(String trimmed) {
     if (widget.searchResults.isEmpty) {
       return Center(
         child: Padding(
@@ -570,14 +760,14 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
 
     return GridView.builder(
       clipBehavior: Clip.none,
-      padding: EdgeInsets.fromLTRB(
-        _showKeyboard ? 24 : AppConfig.tvOverscanHorizontal,
-        24,
+      padding: const EdgeInsets.fromLTRB(
+        AppConfig.tvOverscanHorizontal,
+        20,
         AppConfig.tvOverscanHorizontal,
         AppConfig.tvOverscanVertical + 24,
       ),
-      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: crossAxisCount,
+      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: 5,
         crossAxisSpacing: 20,
         mainAxisSpacing: 22,
         childAspectRatio: 1.15,
@@ -609,9 +799,9 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
     }
 
     return ListView(
-      padding: EdgeInsets.fromLTRB(
-        _showKeyboard ? 24 : AppConfig.tvOverscanHorizontal,
-        24,
+      padding: const EdgeInsets.fromLTRB(
+        AppConfig.tvOverscanHorizontal,
+        20,
         AppConfig.tvOverscanHorizontal,
         AppConfig.tvOverscanVertical + 24,
       ),
@@ -641,6 +831,97 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
           const SizedBox(height: 28),
         ],
       ],
+    );
+  }
+}
+
+class _AppleTvKeyTile extends StatefulWidget {
+  const _AppleTvKeyTile({
+    this.label,
+    this.icon,
+    this.semanticLabel,
+    this.wide = false,
+    this.focusNode,
+    required this.onSelect,
+    required this.onMoveUp,
+    required this.onMoveDown,
+  });
+
+  final String? label;
+  final IconData? icon;
+  final String? semanticLabel;
+  final bool wide;
+  final FocusNode? focusNode;
+  final VoidCallback onSelect;
+  final VoidCallback onMoveUp;
+  final VoidCallback onMoveDown;
+
+  @override
+  State<_AppleTvKeyTile> createState() => _AppleTvKeyTileState();
+}
+
+class _AppleTvKeyTileState extends State<_AppleTvKeyTile> {
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: widget.semanticLabel ?? widget.label,
+      child: Focus(
+        skipTraversal: true,
+        onKeyEvent: (_, event) {
+          if (event is! KeyDownEvent) return KeyEventResult.ignored;
+          if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
+            widget.onMoveUp();
+            return KeyEventResult.handled;
+          }
+          if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
+            widget.onMoveDown();
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
+        },
+        child: TvFocusable(
+          focusNode: widget.focusNode,
+          ensureVisible: true,
+          focusScale: 1.12,
+          focusBorderColor: Colors.transparent,
+          focusBorderWidth: 0,
+          borderRadius: const BorderRadius.all(Radius.circular(8)),
+          onFocusChange: (f) {
+            if (_focused != f) setState(() => _focused = f);
+          },
+          onSelect: widget.onSelect,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 120),
+            height: 34,
+            constraints: BoxConstraints(minWidth: widget.wide ? 42 : 30),
+            padding: EdgeInsets.symmetric(horizontal: widget.wide ? 10 : 6),
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: _focused ? Colors.white : Colors.transparent,
+              borderRadius: const BorderRadius.all(Radius.circular(8)),
+            ),
+            child: widget.icon != null
+                ? Icon(
+                    widget.icon,
+                    size: 16,
+                    color: _focused ? const Color(0xFF0A0A0C) : const Color(0xCCFFFFFF),
+                  )
+                : Text(
+                    widget.label ?? '',
+                    style: TextStyle(
+                      fontSize: widget.wide ? 11.5 : 13.5,
+                      fontWeight: _focused ? FontWeight.w700 : FontWeight.w500,
+                      color: _focused
+                          ? const Color(0xFF0A0A0C)
+                          : const Color(0xD9FFFFFF),
+                    ),
+                  ),
+          ),
+        ),
+      ),
     );
   }
 }
