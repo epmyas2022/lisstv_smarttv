@@ -1,0 +1,288 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:lisstv_smarttv/features/home/domain/entities/provider_info.dart';
+import 'package:lisstv_smarttv/features/home/domain/repositories/catalog_repository.dart';
+import 'package:lisstv_smarttv/features/home/presentation/controllers/providers_controller.dart';
+import 'package:lisstv_smarttv/features/live_tv/data/live_favorites_storage.dart';
+import 'package:lisstv_smarttv/features/live_tv/domain/entities/live_channel.dart';
+import 'package:lisstv_smarttv/features/live_tv/domain/entities/live_stream_source.dart';
+import 'package:lisstv_smarttv/features/live_tv/domain/repositories/live_tv_repository.dart';
+import 'package:lisstv_smarttv/features/live_tv/presentation/controllers/live_tv_controller.dart';
+import 'package:lisstv_smarttv/features/live_tv/presentation/screens/live_tv_screen.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:mocktail/mocktail.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:video_player/video_player.dart';
+
+class _MockLiveTvRepository extends Mock implements LiveTvRepository {}
+
+class _MockCatalogRepo extends Mock implements CatalogRepository {}
+
+class _FakeVideoPlayerController extends ValueNotifier<VideoPlayerValue>
+    implements VideoPlayerController {
+  _FakeVideoPlayerController({
+    this.shouldFailInitialize = false,
+  }) : super(const VideoPlayerValue(duration: Duration.zero));
+
+  final bool shouldFailInitialize;
+  bool disposed = false;
+  bool played = false;
+  bool paused = false;
+  double volume = 1.0;
+
+  @override
+  Future<void> initialize() async {
+    if (shouldFailInitialize) {
+      throw Exception('ExoPlayer init failed');
+    }
+    value = value.copyWith(
+      isInitialized: true,
+      isPlaying: true,
+      size: const Size(1920, 1080),
+    );
+  }
+
+  @override
+  Future<void> play() async {
+    played = true;
+    value = value.copyWith(isPlaying: true);
+  }
+
+  @override
+  Future<void> pause() async {
+    paused = true;
+    value = value.copyWith(isPlaying: false);
+  }
+
+  @override
+  Future<void> setVolume(double v) async {
+    volume = v;
+    value = value.copyWith(volume: v);
+  }
+
+  @override
+  Future<void> dispose() async {
+    disposed = true;
+    super.dispose();
+  }
+
+  @override
+  int get playerId => 1;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+LiveChannel _ch(int number, String name, String group) => LiveChannel(
+      id: 'ch-$number',
+      number: number,
+      name: name,
+      group: group,
+      logo: '',
+      streamHint: LiveStreamHint.hls,
+      playbackUrl: 'https://lisstv.isaacdev.site/api/live/stream?channelId=ch-$number',
+    );
+
+LiveStreamSource _src(LiveChannel ch, LiveStreamFormat format) =>
+    LiveStreamSource(
+      channelId: ch.id,
+      number: ch.number,
+      name: ch.name,
+      group: ch.group,
+      logo: ch.logo,
+      format: format,
+      mimeType: format == LiveStreamFormat.mpegts
+          ? 'video/mp2t'
+          : 'application/vnd.apple.mpegurl',
+      url: 'https://lisstv.isaacdev.site/api/live/stream?t=${ch.id}&kind=entry&raw=1',
+      relativeUrl: '/api/live/stream?t=${ch.id}&kind=entry&raw=1',
+    );
+
+void main() {
+  late _MockLiveTvRepository repo;
+  late _MockCatalogRepo catalogRepo;
+  final ch1 = _ch(1, 'ESPN', 'Deportes');
+  final ch2 = _ch(2, 'CNN', 'Noticias');
+
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    repo = _MockLiveTvRepository();
+    catalogRepo = _MockCatalogRepo();
+    when(() => catalogRepo.getProviders()).thenAnswer(
+      (_) async => const ProvidersResult(
+        activeProvider: 'megadede',
+        providers: [
+          ProviderInfo(
+            id: 'megadede',
+            name: 'MegaDede',
+            enabled: true,
+            supportsMovies: true,
+            supportsSeries: true,
+          ),
+        ],
+      ),
+    );
+    when(() => repo.getChannels()).thenAnswer(
+      (_) async => LiveCatalog(
+        total: 2,
+        categories: const ['Deportes', 'Noticias'],
+        channels: [ch1, ch2],
+      ),
+    );
+  });
+
+  Widget buildApp({
+    required LiveVideoControllerFactory factory,
+    VoidCallback? onBack,
+  }) {
+    return ProviderScope(
+      overrides: [
+        liveTvRepositoryProvider.overrideWithValue(repo),
+        liveFavoritesStorageProvider.overrideWithValue(LiveFavoritesStorage()),
+        catalogRepositoryProvider.overrideWithValue(catalogRepo),
+      ],
+      child: MaterialApp(
+        home: LiveTvScreen(
+          onNavigateFilter: (_) {},
+          onOpenMyList: () {},
+          onOpenSearch: () {},
+          onOpenProfile: () async {},
+          onBack: onBack ?? () {},
+          controllerFactory: factory,
+          videoBuilder: (_, _) => const SizedBox.expand(),
+        ),
+      ),
+    );
+  }
+
+  testWidgets(
+    'tunes first channel on mount with VideoFormat.other for mpegts and VideoFormat.hls for hls',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final formatHints = <VideoFormat?>[];
+      when(() => repo.resolveStream('ch-1'))
+          .thenAnswer((_) async => _src(ch1, LiveStreamFormat.mpegts));
+      when(() => repo.resolveStream('ch-2'))
+          .thenAnswer((_) async => _src(ch2, LiveStreamFormat.hls));
+
+      await tester.pumpWidget(
+        buildApp(
+          factory: (uri, formatHint) {
+            formatHints.add(formatHint);
+            return _FakeVideoPlayerController();
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(formatHints, [VideoFormat.other]);
+      expect(find.text('Canal 01'), findsOneWidget);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.pageDown);
+      await tester.pumpAndSettle();
+
+      expect(formatHints, [VideoFormat.other, VideoFormat.hls]);
+      expect(find.text('Canal 02'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'rapid channel switch discards stale stream resolution and disposes stale controller',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final firstCompleter = Completer<LiveStreamSource>();
+      final createdControllers = <_FakeVideoPlayerController>[];
+
+      when(() => repo.resolveStream('ch-1'))
+          .thenAnswer((_) => firstCompleter.future);
+      when(() => repo.resolveStream('ch-2'))
+          .thenAnswer((_) async => _src(ch2, LiveStreamFormat.hls));
+
+      await tester.pumpWidget(
+        buildApp(
+          factory: (uri, formatHint) {
+            final ctrl = _FakeVideoPlayerController();
+            createdControllers.add(ctrl);
+            return ctrl;
+          },
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      // Zap to ch-2 before ch-1 resolves
+      await tester.sendKeyEvent(LogicalKeyboardKey.pageDown);
+      await tester.pumpAndSettle();
+
+      expect(createdControllers, hasLength(1));
+      expect(createdControllers.first.disposed, isFalse);
+
+      // Now stale ch-1 completes -> must be ignored without creating/replacing active controller
+      firstCompleter.complete(_src(ch1, LiveStreamFormat.hls));
+      await tester.pumpAndSettle();
+
+      expect(createdControllers, hasLength(1));
+      expect(find.text('Canal 02'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'performs one silent retry on playback init failure before showing LivePlayerStatusOverlay',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      when(() => repo.resolveStream('ch-1'))
+          .thenAnswer((_) async => _src(ch1, LiveStreamFormat.hls));
+
+      await tester.pumpWidget(
+        buildApp(
+          factory: (uri, formatHint) =>
+              _FakeVideoPlayerController(shouldFailInitialize: true),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      verify(() => repo.resolveStream('ch-1')).called(2);
+      expect(find.text('Reintentar'), findsOneWidget);
+      expect(find.text('Siguiente canal'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Escape hides HUD when playing, then calls onBack when HUD is already hidden',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      var backCalled = false;
+      when(() => repo.resolveStream('ch-1'))
+          .thenAnswer((_) async => _src(ch1, LiveStreamFormat.hls));
+
+      await tester.pumpWidget(
+        buildApp(
+          factory: (uri, formatHint) => _FakeVideoPlayerController(),
+          onBack: () => backCalled = true,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // First Escape hides HUD
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(backCalled, isFalse);
+
+      // Second Escape exits LiveTvScreen
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(backCalled, isTrue);
+    },
+  );
+}
