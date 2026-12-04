@@ -101,7 +101,7 @@ class TvTopNavbar extends ConsumerWidget {
                             onSelectDestination(TvNavDestination.home),
                       ),
                       if (supportsMovies) ...[
-                        const SizedBox(width: 4),
+                        const SizedBox(width: 12),
                         NavLinkItem(
                           label: 'Películas',
                           active: activeDestination == TvNavDestination.movies,
@@ -110,7 +110,7 @@ class TvTopNavbar extends ConsumerWidget {
                         ),
                       ],
                       if (supportsSeries) ...[
-                        const SizedBox(width: 4),
+                        const SizedBox(width: 12),
                         NavLinkItem(
                           label: 'Series',
                           active: activeDestination == TvNavDestination.series,
@@ -118,14 +118,14 @@ class TvTopNavbar extends ConsumerWidget {
                               onSelectDestination(TvNavDestination.series),
                         ),
                       ],
-                      const SizedBox(width: 4),
+                      const SizedBox(width: 12),
                       NavLinkItem(
                         label: 'En Vivo',
                         active: activeDestination == TvNavDestination.liveTv,
                         onSelect: () =>
                             onSelectDestination(TvNavDestination.liveTv),
                       ),
-                      const SizedBox(width: 4),
+                      const SizedBox(width: 12),
                       NavLinkItem(
                         label: 'Mi Lista',
                         active: activeDestination == TvNavDestination.myList,
