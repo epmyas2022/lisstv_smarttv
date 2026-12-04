@@ -58,6 +58,9 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
   final FocusNode _keyboardFirstKeyNode = FocusNode(
     debugLabel: 'live_guide_keyboard_first',
   );
+  final FocusNode _utilityFirstNode = FocusNode(
+    debugLabel: 'live_guide_utility_first',
+  );
   final FocusNode _micFocusNode = FocusNode(
     debugLabel: 'live_guide_mic_btn',
   );
@@ -108,6 +111,7 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
     _guideScopeNode.dispose();
     _searchBoxFocusNode.dispose();
     _keyboardFirstKeyNode.dispose();
+    _utilityFirstNode.dispose();
     _micFocusNode.dispose();
     _clearFocusNode.dispose();
     _closeFocusNode.dispose();
@@ -228,502 +232,538 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
       autofocus: true,
       onKeyEvent: _handleScopeKeyEvent,
       child: Material(
-        color: const Color(0xED090A0D),
-        child: Column(
-          children: [
-            // Sticky top search & close bar
-            Container(
-              padding: const EdgeInsets.fromLTRB(
-                AppConfig.tvOverscanHorizontal,
-                AppConfig.tvOverscanVertical,
-                AppConfig.tvOverscanHorizontal,
-                14,
-              ),
-              decoration: const BoxDecoration(
-                color: Color(0xE6090A0D),
-                border: Border(
-                  bottom: BorderSide(color: Color(0x1AFFFFFF)),
+        color: Colors.transparent,
+        child: DecoratedBox(
+          decoration: const BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [
+                Color(0xF50E1016),
+                Color(0xF7090A0E),
+                Color(0xFA06070A),
+              ],
+            ),
+          ),
+          child: Column(
+            children: [
+              // Editorial Apple TV+ Header Bar
+              Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  AppConfig.tvOverscanHorizontal,
+                  AppConfig.tvOverscanVertical,
+                  AppConfig.tvOverscanHorizontal,
+                  10,
                 ),
-              ),
-              child: FocusTraversalGroup(
-                policy: ReadingOrderTraversalPolicy(),
-                child: Row(
-                  children: [
-                    // Search display pill (toggles Apple TV horizontal keyboard strip)
-                    Expanded(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 560),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Focus(
-                                focusNode: _searchBoxFocusNode,
-                                onFocusChange: (focused) {
-                                  if (_searchBoxFocused != focused) {
-                                    setState(() => _searchBoxFocused = focused);
-                                  }
-                                },
-                                onKeyEvent: (_, event) {
-                                  if (event is! KeyDownEvent) {
-                                    return KeyEventResult.ignored;
-                                  }
-                                  final key = event.logicalKey;
-                                  if (key == LogicalKeyboardKey.select ||
-                                      key == LogicalKeyboardKey.enter ||
-                                      key == LogicalKeyboardKey.numpadEnter ||
-                                      key == LogicalKeyboardKey.gameButtonA) {
-                                    _openKeyboard();
-                                    return KeyEventResult.handled;
-                                  }
-                                  if (key == LogicalKeyboardKey.arrowRight) {
-                                    final target = _nextRightFromSearch();
-                                    if (target.context != null &&
-                                        target.canRequestFocus) {
-                                      target.requestFocus();
-                                    }
-                                    return KeyEventResult.handled;
-                                  }
-                                  if (key == LogicalKeyboardKey.arrowDown) {
-                                    _moveDownFromTopBar();
-                                    return KeyEventResult.handled;
-                                  }
-                                  return KeyEventResult.ignored;
-                                },
-                                child: GestureDetector(
-                                  onTap: _openKeyboard,
-                                  child: AnimatedContainer(
-                                    duration: const Duration(milliseconds: 160),
-                                    height: 44,
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 14,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: _showKeyboard || _searchBoxFocused
-                                          ? const Color(0x21FFFFFF)
-                                          : const Color(0x14FFFFFF),
-                                      borderRadius: const BorderRadius.all(
-                                        Radius.circular(999),
-                                      ),
-                                      border: Border.all(
-                                        color:
-                                            _showKeyboard || _searchBoxFocused
-                                                ? const Color(0xEBFFFFFF)
-                                                : const Color(0x26FFFFFF),
-                                        width:
-                                            _showKeyboard || _searchBoxFocused
-                                                ? 2.0
-                                                : 1.0,
-                                      ),
-                                    ),
+                child: FocusTraversalGroup(
+                  policy: ReadingOrderTraversalPolicy(),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      // Clean borderless editorial search display
+                      Expanded(
+                        child: Focus(
+                          focusNode: _searchBoxFocusNode,
+                          onFocusChange: (focused) {
+                            if (_searchBoxFocused != focused) {
+                              setState(() => _searchBoxFocused = focused);
+                            }
+                          },
+                          onKeyEvent: (_, event) {
+                            if (event is! KeyDownEvent) {
+                              return KeyEventResult.ignored;
+                            }
+                            final key = event.logicalKey;
+                            if (key == LogicalKeyboardKey.select ||
+                                key == LogicalKeyboardKey.enter ||
+                                key == LogicalKeyboardKey.numpadEnter ||
+                                key == LogicalKeyboardKey.gameButtonA) {
+                              _openKeyboard();
+                              return KeyEventResult.handled;
+                            }
+                            if (key == LogicalKeyboardKey.arrowRight) {
+                              final target = _nextRightFromSearch();
+                              if (target.context != null &&
+                                  target.canRequestFocus) {
+                                target.requestFocus();
+                              }
+                              return KeyEventResult.handled;
+                            }
+                            if (key == LogicalKeyboardKey.arrowDown) {
+                              _moveDownFromTopBar();
+                              return KeyEventResult.handled;
+                            }
+                            return KeyEventResult.ignored;
+                          },
+                          child: GestureDetector(
+                            onTap: _openKeyboard,
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 160),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 8,
+                              ),
+                              decoration: BoxDecoration(
+                                color: _searchBoxFocused
+                                    ? const Color(0x1CFFFFFF)
+                                    : Colors.transparent,
+                                borderRadius: const BorderRadius.all(
+                                  Radius.circular(14),
+                                ),
+                                border: Border.all(
+                                  color: _searchBoxFocused
+                                      ? const Color(0xCCFFFFFF)
+                                      : Colors.transparent,
+                                  width: 1.5,
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    Icons.search_rounded,
+                                    size: 24,
+                                    color: _searchBoxFocused || isSearching
+                                        ? Colors.white
+                                        : const Color(0x80FFFFFF),
+                                  ),
+                                  const SizedBox(width: 14),
+                                  Expanded(
                                     child: Row(
                                       children: [
-                                        const Icon(
-                                          Icons.search_rounded,
-                                          size: 18,
-                                          color: Color(0x8CFFFFFF),
-                                        ),
-                                        const SizedBox(width: 10),
-                                        Expanded(
+                                        Flexible(
                                           child: Text(
                                             widget.searchQuery.isEmpty
-                                                ? 'Buscar canal por nombre, categoría o número...'
+                                                ? 'Buscar canal, categoría o número'
                                                 : widget.searchQuery,
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                             style: TextStyle(
-                                              fontSize: 14,
+                                              fontSize: 22,
+                                              fontWeight:
+                                                  widget.searchQuery.isEmpty
+                                                      ? FontWeight.w500
+                                                      : FontWeight.w700,
+                                              letterSpacing: -0.3,
                                               color: widget.searchQuery.isEmpty
-                                                  ? const Color(0x73FFFFFF)
+                                                  ? const Color(0x66FFFFFF)
                                                   : Colors.white,
                                             ),
                                           ),
                                         ),
-                                        if (_showKeyboard)
-                                          const Icon(
-                                            Icons.keyboard_rounded,
-                                            size: 16,
-                                            color: Color(0xB3FFFFFF),
+                                        if (_showKeyboard) ...[
+                                          const SizedBox(width: 2),
+                                          Container(
+                                            width: 2.5,
+                                            height: 22,
+                                            decoration: BoxDecoration(
+                                              color: AppColors.brand,
+                                              borderRadius:
+                                                  BorderRadius.circular(2),
+                                            ),
                                           ),
+                                        ],
                                       ],
                                     ),
                                   ),
-                                ),
+                                ],
                               ),
-                            ),
-                            if (widget.searchQuery.isNotEmpty) ...[
-                              const SizedBox(width: 8),
-                              Focus(
-                                skipTraversal: true,
-                                onKeyEvent: (_, event) {
-                                  if (event is! KeyDownEvent) {
-                                    return KeyEventResult.ignored;
-                                  }
-                                  if (event.logicalKey ==
-                                      LogicalKeyboardKey.arrowLeft) {
-                                    if (_searchBoxFocusNode.canRequestFocus) {
-                                      _searchBoxFocusNode.requestFocus();
-                                    }
-                                    return KeyEventResult.handled;
-                                  }
-                                  if (event.logicalKey ==
-                                      LogicalKeyboardKey.arrowRight) {
-                                    final target =
-                                        widget.onVoiceSearch != null &&
-                                                _micFocusNode.context != null &&
-                                                _micFocusNode.canRequestFocus
-                                            ? _micFocusNode
-                                            : _closeFocusNode;
-                                    if (target.canRequestFocus) {
-                                      target.requestFocus();
-                                    }
-                                    return KeyEventResult.handled;
-                                  }
-                                  if (event.logicalKey ==
-                                      LogicalKeyboardKey.arrowDown) {
-                                    _moveDownFromTopBar();
-                                    return KeyEventResult.handled;
-                                  }
-                                  return KeyEventResult.ignored;
-                                },
-                                child: TvFocusable(
-                                  focusNode: _clearFocusNode,
-                                  ensureVisible: false,
-                                  focusScale: 1.08,
-                                  focusBorderColor: Colors.transparent,
-                                  focusBorderWidth: 0,
-                                  borderRadius: const BorderRadius.all(
-                                    Radius.circular(999),
-                                  ),
-                                  onFocusChange: (f) {
-                                    if (_clearFocused != f) {
-                                      setState(() => _clearFocused = f);
-                                    }
-                                  },
-                                  onSelect: () {
-                                    _clearQuery();
-                                    WidgetsBinding.instance
-                                        .addPostFrameCallback((_) {
-                                      if (!mounted) return;
-                                      if (_searchBoxFocusNode.context != null &&
-                                          _searchBoxFocusNode.canRequestFocus) {
-                                        _searchBoxFocusNode.requestFocus();
-                                      }
-                                    });
-                                  },
-                                  child: Container(
-                                    width: 40,
-                                    height: 40,
-                                    alignment: Alignment.center,
-                                    decoration: BoxDecoration(
-                                      color: _clearFocused
-                                          ? const Color(0x38FFFFFF)
-                                          : const Color(0x18FFFFFF),
-                                      shape: BoxShape.circle,
-                                      border: Border.all(
-                                        color: _clearFocused
-                                            ? Colors.white
-                                            : const Color(0x26FFFFFF),
-                                        width: _clearFocused ? 2 : 1,
-                                      ),
-                                    ),
-                                    child: const Icon(
-                                      Icons.close_rounded,
-                                      size: 18,
-                                      color: Colors.white,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ],
-                            if (widget.onVoiceSearch != null) ...[
-                              const SizedBox(width: 8),
-                              Focus(
-                                skipTraversal: true,
-                                onKeyEvent: (_, event) {
-                                  if (event is! KeyDownEvent) {
-                                    return KeyEventResult.ignored;
-                                  }
-                                  if (event.logicalKey ==
-                                      LogicalKeyboardKey.arrowLeft) {
-                                    final target =
-                                        widget.searchQuery.isNotEmpty &&
-                                                _clearFocusNode.context !=
-                                                    null &&
-                                                _clearFocusNode.canRequestFocus
-                                            ? _clearFocusNode
-                                            : _searchBoxFocusNode;
-                                    if (target.canRequestFocus) {
-                                      target.requestFocus();
-                                    }
-                                    return KeyEventResult.handled;
-                                  }
-                                  if (event.logicalKey ==
-                                      LogicalKeyboardKey.arrowRight) {
-                                    if (_closeFocusNode.canRequestFocus) {
-                                      _closeFocusNode.requestFocus();
-                                    }
-                                    return KeyEventResult.handled;
-                                  }
-                                  if (event.logicalKey ==
-                                      LogicalKeyboardKey.arrowDown) {
-                                    _moveDownFromTopBar();
-                                    return KeyEventResult.handled;
-                                  }
-                                  return KeyEventResult.ignored;
-                                },
-                                child: TvFocusable(
-                                  focusNode: _micFocusNode,
-                                  ensureVisible: false,
-                                  focusScale: 1.08,
-                                  focusBorderColor: Colors.transparent,
-                                  focusBorderWidth: 0,
-                                  borderRadius: const BorderRadius.all(
-                                    Radius.circular(999),
-                                  ),
-                                  onFocusChange: (f) {
-                                    if (_micFocused != f) {
-                                      setState(() => _micFocused = f);
-                                    }
-                                  },
-                                  onSelect: widget.onVoiceSearch!,
-                                  child: Container(
-                                    width: 40,
-                                    height: 40,
-                                    alignment: Alignment.center,
-                                    decoration: BoxDecoration(
-                                      color: _micFocused
-                                          ? Colors.white
-                                          : const Color(0x18FFFFFF),
-                                      shape: BoxShape.circle,
-                                      border: Border.all(
-                                        color: _micFocused
-                                            ? Colors.white
-                                            : const Color(0x26FFFFFF),
-                                        width: _micFocused ? 2 : 1,
-                                      ),
-                                    ),
-                                    child: Icon(
-                                      Icons.mic_rounded,
-                                      size: 18,
-                                      color: _micFocused
-                                          ? AppColors.background
-                                          : Colors.white,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 16),
-                    Text(
-                      isSearching
-                          ? '${widget.searchResults.length} resultados'
-                          : '${widget.channels.length} canales en vivo',
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: Color(0x80FFFFFF),
-                      ),
-                    ),
-                    const SizedBox(width: 16),
-                    Focus(
-                      skipTraversal: true,
-                      onKeyEvent: (_, event) {
-                        if (event is! KeyDownEvent) {
-                          return KeyEventResult.ignored;
-                        }
-                        if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
-                          final target = _nextLeftFromClose();
-                          if (target.context != null &&
-                              target.canRequestFocus) {
-                            target.requestFocus();
-                          }
-                          return KeyEventResult.handled;
-                        }
-                        if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
-                          _moveDownFromTopBar();
-                          return KeyEventResult.handled;
-                        }
-                        return KeyEventResult.ignored;
-                      },
-                      child: TvFocusable(
-                        focusNode: _closeFocusNode,
-                        ensureVisible: false,
-                        focusScale: 1.06,
-                        focusBorderColor: Colors.transparent,
-                        focusBorderWidth: 0,
-                        borderRadius:
-                            const BorderRadius.all(Radius.circular(999)),
-                        onFocusChange: (f) {
-                          if (_closeFocused != f) {
-                            setState(() => _closeFocused = f);
-                          }
-                        },
-                        onSelect: widget.onClose,
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 150),
-                          height: 40,
-                          padding: const EdgeInsets.symmetric(horizontal: 16),
-                          decoration: BoxDecoration(
-                            color: _closeFocused
-                                ? const Color(0x38FFFFFF)
-                                : const Color(0x1FFFFFFF),
-                            borderRadius:
-                                const BorderRadius.all(Radius.circular(999)),
-                            border: Border.all(
-                              color: _closeFocused
-                                  ? Colors.white
-                                  : const Color(0x26FFFFFF),
-                              width: _closeFocused ? 2 : 1,
                             ),
                           ),
-                          child: const Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.close_rounded,
-                                size: 16,
-                                color: Colors.white,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Text(
+                        isSearching
+                            ? '${widget.searchResults.length} resultados'
+                            : '${widget.channels.length} canales en vivo',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                          color: Color(0x73FFFFFF),
+                        ),
+                      ),
+                      const SizedBox(width: 16),
+                      if (widget.searchQuery.isNotEmpty) ...[
+                        Focus(
+                          skipTraversal: true,
+                          onKeyEvent: (_, event) {
+                            if (event is! KeyDownEvent) {
+                              return KeyEventResult.ignored;
+                            }
+                            if (event.logicalKey ==
+                                LogicalKeyboardKey.arrowLeft) {
+                              if (_searchBoxFocusNode.canRequestFocus) {
+                                _searchBoxFocusNode.requestFocus();
+                              }
+                              return KeyEventResult.handled;
+                            }
+                            if (event.logicalKey ==
+                                LogicalKeyboardKey.arrowRight) {
+                              final target = widget.onVoiceSearch != null &&
+                                      _micFocusNode.context != null &&
+                                      _micFocusNode.canRequestFocus
+                                  ? _micFocusNode
+                                  : _closeFocusNode;
+                              if (target.canRequestFocus) {
+                                target.requestFocus();
+                              }
+                              return KeyEventResult.handled;
+                            }
+                            if (event.logicalKey ==
+                                LogicalKeyboardKey.arrowDown) {
+                              _moveDownFromTopBar();
+                              return KeyEventResult.handled;
+                            }
+                            return KeyEventResult.ignored;
+                          },
+                          child: TvFocusable(
+                            focusNode: _clearFocusNode,
+                            ensureVisible: false,
+                            focusScale: 1.08,
+                            focusBorderColor: Colors.transparent,
+                            focusBorderWidth: 0,
+                            borderRadius: const BorderRadius.all(
+                              Radius.circular(999),
+                            ),
+                            onFocusChange: (f) {
+                              if (_clearFocused != f) {
+                                setState(() => _clearFocused = f);
+                              }
+                            },
+                            onSelect: () {
+                              _clearQuery();
+                              WidgetsBinding.instance.addPostFrameCallback((_) {
+                                if (!mounted) return;
+                                if (_searchBoxFocusNode.context != null &&
+                                    _searchBoxFocusNode.canRequestFocus) {
+                                  _searchBoxFocusNode.requestFocus();
+                                }
+                              });
+                            },
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 140),
+                              height: 36,
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 14),
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: _clearFocused
+                                    ? Colors.white
+                                    : const Color(0x16FFFFFF),
+                                borderRadius: const BorderRadius.all(
+                                  Radius.circular(999),
+                                ),
                               ),
-                              SizedBox(width: 6),
-                              Text(
-                                'Cerrar',
+                              child: Text(
+                                'Limpiar',
                                 style: TextStyle(
                                   fontSize: 12,
-                                  fontWeight: FontWeight.w500,
-                                  color: Colors.white,
+                                  fontWeight: FontWeight.w600,
+                                  color: _clearFocused
+                                      ? AppColors.background
+                                      : const Color(0xCCFFFFFF),
                                 ),
                               ),
-                            ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                      if (widget.onVoiceSearch != null) ...[
+                        Focus(
+                          skipTraversal: true,
+                          onKeyEvent: (_, event) {
+                            if (event is! KeyDownEvent) {
+                              return KeyEventResult.ignored;
+                            }
+                            if (event.logicalKey ==
+                                LogicalKeyboardKey.arrowLeft) {
+                              final target = widget.searchQuery.isNotEmpty &&
+                                      _clearFocusNode.context != null &&
+                                      _clearFocusNode.canRequestFocus
+                                  ? _clearFocusNode
+                                  : _searchBoxFocusNode;
+                              if (target.canRequestFocus) {
+                                target.requestFocus();
+                              }
+                              return KeyEventResult.handled;
+                            }
+                            if (event.logicalKey ==
+                                LogicalKeyboardKey.arrowRight) {
+                              if (_closeFocusNode.canRequestFocus) {
+                                _closeFocusNode.requestFocus();
+                              }
+                              return KeyEventResult.handled;
+                            }
+                            if (event.logicalKey ==
+                                LogicalKeyboardKey.arrowDown) {
+                              _moveDownFromTopBar();
+                              return KeyEventResult.handled;
+                            }
+                            return KeyEventResult.ignored;
+                          },
+                          child: TvFocusable(
+                            focusNode: _micFocusNode,
+                            ensureVisible: false,
+                            focusScale: 1.08,
+                            focusBorderColor: Colors.transparent,
+                            focusBorderWidth: 0,
+                            borderRadius: const BorderRadius.all(
+                              Radius.circular(999),
+                            ),
+                            onFocusChange: (f) {
+                              if (_micFocused != f) {
+                                setState(() => _micFocused = f);
+                              }
+                            },
+                            onSelect: widget.onVoiceSearch!,
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 140),
+                              width: 36,
+                              height: 36,
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: _micFocused
+                                    ? Colors.white
+                                    : const Color(0x16FFFFFF),
+                                shape: BoxShape.circle,
+                              ),
+                              child: Icon(
+                                Icons.mic_rounded,
+                                size: 17,
+                                color: _micFocused
+                                    ? AppColors.background
+                                    : const Color(0xCCFFFFFF),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                      Focus(
+                        skipTraversal: true,
+                        onKeyEvent: (_, event) {
+                          if (event is! KeyDownEvent) {
+                            return KeyEventResult.ignored;
+                          }
+                          if (event.logicalKey ==
+                              LogicalKeyboardKey.arrowLeft) {
+                            final target = _nextLeftFromClose();
+                            if (target.context != null &&
+                                target.canRequestFocus) {
+                              target.requestFocus();
+                            }
+                            return KeyEventResult.handled;
+                          }
+                          if (event.logicalKey ==
+                              LogicalKeyboardKey.arrowDown) {
+                            _moveDownFromTopBar();
+                            return KeyEventResult.handled;
+                          }
+                          return KeyEventResult.ignored;
+                        },
+                        child: TvFocusable(
+                          focusNode: _closeFocusNode,
+                          ensureVisible: false,
+                          focusScale: 1.06,
+                          focusBorderColor: Colors.transparent,
+                          focusBorderWidth: 0,
+                          borderRadius:
+                              const BorderRadius.all(Radius.circular(999)),
+                          onFocusChange: (f) {
+                            if (_closeFocused != f) {
+                              setState(() => _closeFocused = f);
+                            }
+                          },
+                          onSelect: widget.onClose,
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 140),
+                            height: 36,
+                            padding: const EdgeInsets.symmetric(horizontal: 16),
+                            decoration: BoxDecoration(
+                              color: _closeFocused
+                                  ? Colors.white
+                                  : const Color(0x16FFFFFF),
+                              borderRadius:
+                                  const BorderRadius.all(Radius.circular(999)),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.close_rounded,
+                                  size: 15,
+                                  color: _closeFocused
+                                      ? AppColors.background
+                                      : const Color(0xE6FFFFFF),
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  'Cerrar',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: _closeFocused
+                                        ? AppColors.background
+                                        : const Color(0xE6FFFFFF),
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
-            ),
-            // Apple TV sleek horizontal frosted keyboard strip (~48px)
-            if (_showKeyboard) _buildHorizontalKeyboardStrip(),
-            // Full-width Guide Content
-            Expanded(
-              child: isSearching
-                  ? _buildSearchResults(trimmed)
-                  : _buildGroupedShelves(groupedEntries),
-            ),
-          ],
+              // Floating borderless Apple TV+ alphabet strip + minimal utility pills
+              if (_showKeyboard) _buildAppleTvKeyboard(),
+              const Padding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: AppConfig.tvOverscanHorizontal,
+                ),
+                child: Divider(
+                  height: 1,
+                  thickness: 1,
+                  color: Color(0x14FFFFFF),
+                ),
+              ),
+              // Full-width Guide Content
+              Expanded(
+                child: isSearching
+                    ? _buildSearchResults(trimmed)
+                    : _buildGroupedShelves(groupedEntries),
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
 
-  Widget _buildHorizontalKeyboardStrip() {
+  Widget _buildAppleTvKeyboard() {
     final keys = _numberMode ? _numbers : _letters;
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(
         AppConfig.tvOverscanHorizontal,
-        12,
-        AppConfig.tvOverscanHorizontal,
         4,
+        AppConfig.tvOverscanHorizontal,
+        14,
       ),
-      child: Container(
-        height: 48,
-        padding: const EdgeInsets.symmetric(horizontal: 10),
-        decoration: BoxDecoration(
-          color: const Color(0xB31C1C20),
-          borderRadius: const BorderRadius.all(Radius.circular(14)),
-          border: Border.all(color: const Color(0x1FFFFFFF)),
-        ),
-        child: FocusTraversalGroup(
-          policy: ReadingOrderTraversalPolicy(),
-          child: Row(
-            children: [
-              Expanded(
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  clipBehavior: Clip.none,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      for (var i = 0; i < keys.length; i++) ...[
-                        _AppleTvKeyTile(
-                          focusNode: i == 0 ? _keyboardFirstKeyNode : null,
-                          label: keys[i],
-                          onSelect: () => _appendChar(keys[i].toLowerCase()),
-                          onMoveUp: () {
-                            if (_searchBoxFocusNode.context != null &&
-                                _searchBoxFocusNode.canRequestFocus) {
-                              _searchBoxFocusNode.requestFocus();
-                            }
-                          },
-                          onMoveDown: () {
-                            if (_canFocusFirstContent) {
-                              _firstContentFocusNode.requestFocus();
-                            }
-                          },
-                        ),
-                        if (i < keys.length - 1) const SizedBox(width: 2),
-                      ],
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Container(width: 1, height: 22, color: const Color(0x26FFFFFF)),
-              const SizedBox(width: 8),
-              _AppleTvKeyTile(
-                label: _numberMode ? 'ABC' : '123',
-                wide: true,
-                onSelect: () => setState(() => _numberMode = !_numberMode),
-                onMoveUp: () {
-                  if (_searchBoxFocusNode.canRequestFocus) {
-                    _searchBoxFocusNode.requestFocus();
-                  }
-                },
-                onMoveDown: () {
-                  if (_canFocusFirstContent) {
-                    _firstContentFocusNode.requestFocus();
-                  }
-                },
-              ),
-              const SizedBox(width: 4),
-              _AppleTvKeyTile(
-                icon: Icons.space_bar_rounded,
-                semanticLabel: 'Espacio',
-                onSelect: () => _appendChar(' '),
-                onMoveUp: () {
-                  if (_searchBoxFocusNode.canRequestFocus) {
-                    _searchBoxFocusNode.requestFocus();
-                  }
-                },
-                onMoveDown: () {
-                  if (_canFocusFirstContent) {
-                    _firstContentFocusNode.requestFocus();
-                  }
-                },
-              ),
-              const SizedBox(width: 4),
-              _AppleTvKeyTile(
-                icon: Icons.backspace_outlined,
-                semanticLabel: 'Borrar',
-                onSelect: _backspace,
-                onMoveUp: () {
-                  if (_searchBoxFocusNode.canRequestFocus) {
-                    _searchBoxFocusNode.requestFocus();
-                  }
-                },
-                onMoveDown: () {
-                  if (_canFocusFirstContent) {
-                    _firstContentFocusNode.requestFocus();
-                  }
-                },
-              ),
-            ],
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          // Row 1: Floating full-width alphabet (zero box, zero scroll, all 27 letters fit)
+          FocusTraversalGroup(
+            policy: ReadingOrderTraversalPolicy(),
+            child: Row(
+              mainAxisAlignment: _numberMode
+                  ? MainAxisAlignment.center
+                  : MainAxisAlignment.spaceBetween,
+              children: [
+                for (var i = 0; i < keys.length; i++)
+                  if (_numberMode)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      child: _FloatingCharKey(
+                        focusNode: i == 0 ? _keyboardFirstKeyNode : null,
+                        label: keys[i],
+                        onSelect: () => _appendChar(keys[i]),
+                        onMoveUp: () {
+                          if (_searchBoxFocusNode.canRequestFocus) {
+                            _searchBoxFocusNode.requestFocus();
+                          }
+                        },
+                        onMoveDown: () {
+                          if (_utilityFirstNode.context != null &&
+                              _utilityFirstNode.canRequestFocus) {
+                            _utilityFirstNode.requestFocus();
+                          }
+                        },
+                      ),
+                    )
+                  else
+                    Expanded(
+                      child: _FloatingCharKey(
+                        focusNode: i == 0 ? _keyboardFirstKeyNode : null,
+                        label: keys[i],
+                        onSelect: () => _appendChar(keys[i].toLowerCase()),
+                        onMoveUp: () {
+                          if (_searchBoxFocusNode.canRequestFocus) {
+                            _searchBoxFocusNode.requestFocus();
+                          }
+                        },
+                        onMoveDown: () {
+                          if (_utilityFirstNode.context != null &&
+                              _utilityFirstNode.canRequestFocus) {
+                            _utilityFirstNode.requestFocus();
+                          }
+                        },
+                      ),
+                    ),
+              ],
+            ),
           ),
-        ),
+          const SizedBox(height: 8),
+          // Row 2: Minimal sleek utility pills
+          FocusTraversalGroup(
+            policy: ReadingOrderTraversalPolicy(),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                _UtilityPill(
+                  focusNode: _utilityFirstNode,
+                  label: _numberMode ? 'ABC' : '123',
+                  onSelect: () => setState(() => _numberMode = !_numberMode),
+                  onMoveUp: () {
+                    if (_keyboardFirstKeyNode.canRequestFocus) {
+                      _keyboardFirstKeyNode.requestFocus();
+                    }
+                  },
+                  onMoveDown: () {
+                    if (_canFocusFirstContent) {
+                      _firstContentFocusNode.requestFocus();
+                    }
+                  },
+                ),
+                const SizedBox(width: 8),
+                _UtilityPill(
+                  label: 'Espacio',
+                  icon: Icons.space_bar_rounded,
+                  onSelect: () => _appendChar(' '),
+                  onMoveUp: () {
+                    if (_keyboardFirstKeyNode.canRequestFocus) {
+                      _keyboardFirstKeyNode.requestFocus();
+                    }
+                  },
+                  onMoveDown: () {
+                    if (_canFocusFirstContent) {
+                      _firstContentFocusNode.requestFocus();
+                    }
+                  },
+                ),
+                const SizedBox(width: 8),
+                _UtilityPill(
+                  label: 'Borrar',
+                  icon: Icons.backspace_outlined,
+                  onSelect: _backspace,
+                  onMoveUp: () {
+                    if (_keyboardFirstKeyNode.canRequestFocus) {
+                      _keyboardFirstKeyNode.requestFocus();
+                    }
+                  },
+                  onMoveDown: () {
+                    if (_canFocusFirstContent) {
+                      _firstContentFocusNode.requestFocus();
+                    }
+                  },
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -762,7 +802,7 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
       clipBehavior: Clip.none,
       padding: const EdgeInsets.fromLTRB(
         AppConfig.tvOverscanHorizontal,
-        20,
+        22,
         AppConfig.tvOverscanHorizontal,
         AppConfig.tvOverscanVertical + 24,
       ),
@@ -801,7 +841,7 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(
         AppConfig.tvOverscanHorizontal,
-        20,
+        22,
         AppConfig.tvOverscanHorizontal,
         AppConfig.tvOverscanVertical + 24,
       ),
@@ -835,90 +875,172 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
   }
 }
 
-class _AppleTvKeyTile extends StatefulWidget {
-  const _AppleTvKeyTile({
-    this.label,
-    this.icon,
-    this.semanticLabel,
-    this.wide = false,
-    this.focusNode,
+class _FloatingCharKey extends StatefulWidget {
+  const _FloatingCharKey({
+    required this.label,
     required this.onSelect,
     required this.onMoveUp,
     required this.onMoveDown,
+    this.focusNode,
   });
 
-  final String? label;
-  final IconData? icon;
-  final String? semanticLabel;
-  final bool wide;
-  final FocusNode? focusNode;
+  final String label;
   final VoidCallback onSelect;
   final VoidCallback onMoveUp;
   final VoidCallback onMoveDown;
+  final FocusNode? focusNode;
 
   @override
-  State<_AppleTvKeyTile> createState() => _AppleTvKeyTileState();
+  State<_FloatingCharKey> createState() => _FloatingCharKeyState();
 }
 
-class _AppleTvKeyTileState extends State<_AppleTvKeyTile> {
+class _FloatingCharKeyState extends State<_FloatingCharKey> {
   bool _focused = false;
 
   @override
   Widget build(BuildContext context) {
-    return Semantics(
-      button: true,
-      label: widget.semanticLabel ?? widget.label,
-      child: Focus(
-        skipTraversal: true,
-        onKeyEvent: (_, event) {
-          if (event is! KeyDownEvent) return KeyEventResult.ignored;
-          if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
-            widget.onMoveUp();
-            return KeyEventResult.handled;
-          }
-          if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
-            widget.onMoveDown();
-            return KeyEventResult.handled;
-          }
-          return KeyEventResult.ignored;
+    return Focus(
+      skipTraversal: true,
+      onKeyEvent: (_, event) {
+        if (event is! KeyDownEvent) return KeyEventResult.ignored;
+        if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
+          widget.onMoveUp();
+          return KeyEventResult.handled;
+        }
+        if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
+          widget.onMoveDown();
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+      child: TvFocusable(
+        focusNode: widget.focusNode,
+        ensureVisible: false,
+        focusScale: 1.18,
+        focusBorderColor: Colors.transparent,
+        focusBorderWidth: 0,
+        borderRadius: const BorderRadius.all(Radius.circular(10)),
+        onFocusChange: (f) {
+          if (_focused != f) setState(() => _focused = f);
         },
-        child: TvFocusable(
-          focusNode: widget.focusNode,
-          ensureVisible: true,
-          focusScale: 1.12,
-          focusBorderColor: Colors.transparent,
-          focusBorderWidth: 0,
-          borderRadius: const BorderRadius.all(Radius.circular(8)),
-          onFocusChange: (f) {
-            if (_focused != f) setState(() => _focused = f);
-          },
-          onSelect: widget.onSelect,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 120),
-            height: 34,
-            constraints: BoxConstraints(minWidth: widget.wide ? 42 : 30),
-            padding: EdgeInsets.symmetric(horizontal: widget.wide ? 10 : 6),
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: _focused ? Colors.white : Colors.transparent,
-              borderRadius: const BorderRadius.all(Radius.circular(8)),
-            ),
-            child: widget.icon != null
-                ? Icon(
-                    widget.icon,
-                    size: 16,
-                    color: _focused ? const Color(0xFF0A0A0C) : const Color(0xCCFFFFFF),
-                  )
-                : Text(
-                    widget.label ?? '',
-                    style: TextStyle(
-                      fontSize: widget.wide ? 11.5 : 13.5,
-                      fontWeight: _focused ? FontWeight.w700 : FontWeight.w500,
-                      color: _focused
-                          ? const Color(0xFF0A0A0C)
-                          : const Color(0xD9FFFFFF),
+        onSelect: widget.onSelect,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          height: 36,
+          constraints: const BoxConstraints(minWidth: 28),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: _focused ? Colors.white : Colors.transparent,
+            borderRadius: const BorderRadius.all(Radius.circular(10)),
+            boxShadow: _focused
+                ? const [
+                    BoxShadow(
+                      color: Color(0x59FFFFFF),
+                      blurRadius: 16,
                     ),
-                  ),
+                  ]
+                : null,
+          ),
+          child: Text(
+            widget.label,
+            style: TextStyle(
+              fontSize: 14.5,
+              fontWeight: _focused ? FontWeight.w800 : FontWeight.w500,
+              color: _focused
+                  ? const Color(0xFF0A0A0C)
+                  : const Color(0xA6FFFFFF),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _UtilityPill extends StatefulWidget {
+  const _UtilityPill({
+    required this.label,
+    required this.onSelect,
+    required this.onMoveUp,
+    required this.onMoveDown,
+    this.icon,
+    this.focusNode,
+  });
+
+  final String label;
+  final IconData? icon;
+  final VoidCallback onSelect;
+  final VoidCallback onMoveUp;
+  final VoidCallback onMoveDown;
+  final FocusNode? focusNode;
+
+  @override
+  State<_UtilityPill> createState() => _UtilityPillState();
+}
+
+class _UtilityPillState extends State<_UtilityPill> {
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Focus(
+      skipTraversal: true,
+      onKeyEvent: (_, event) {
+        if (event is! KeyDownEvent) return KeyEventResult.ignored;
+        if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
+          widget.onMoveUp();
+          return KeyEventResult.handled;
+        }
+        if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
+          widget.onMoveDown();
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+      child: TvFocusable(
+        focusNode: widget.focusNode,
+        ensureVisible: false,
+        focusScale: 1.08,
+        focusBorderColor: Colors.transparent,
+        focusBorderWidth: 0,
+        borderRadius: const BorderRadius.all(Radius.circular(999)),
+        onFocusChange: (f) {
+          if (_focused != f) setState(() => _focused = f);
+        },
+        onSelect: widget.onSelect,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 130),
+          height: 30,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: _focused ? Colors.white : const Color(0x14FFFFFF),
+            borderRadius: const BorderRadius.all(Radius.circular(999)),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (widget.icon != null) ...[
+                Icon(
+                  widget.icon,
+                  size: 14,
+                  color: _focused
+                      ? const Color(0xFF0A0A0C)
+                      : const Color(0xB3FFFFFF),
+                ),
+                const SizedBox(width: 6),
+              ],
+              Text(
+                widget.label,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  color: _focused
+                      ? const Color(0xFF0A0A0C)
+                      : const Color(0xB3FFFFFF),
+                ),
+              ),
+            ],
           ),
         ),
       ),
