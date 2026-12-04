@@ -117,10 +117,12 @@ class _LiveChannelShelfState extends State<LiveChannelShelf> {
             opacity: widget.visible ? 1.0 : 0.0,
             duration: const Duration(milliseconds: 240),
             curve: Curves.easeOutCubic,
-            child: FocusScope(
-              node: widget.shelfFocusScopeNode,
-              canRequestFocus: widget.visible,
-              child: Container(
+            child: ExcludeFocus(
+              excluding: !widget.visible,
+              child: FocusScope(
+                node: widget.shelfFocusScopeNode,
+                canRequestFocus: widget.visible,
+                child: Container(
                 padding: const EdgeInsets.fromLTRB(
                   AppConfig.tvOverscanHorizontal,
                   40,
@@ -377,6 +379,7 @@ class _LiveChannelShelfState extends State<LiveChannelShelf> {
                   ],
                 ),
               ),
+            ),
             ),
           ),
         ),

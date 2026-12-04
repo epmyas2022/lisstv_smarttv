@@ -217,4 +217,54 @@ void main() {
     expect(picked?.id, 'ch-3');
     expect(closed, isTrue);
   });
+
+  testWidgets(
+    'ArrowDown with empty search results keeps focus on search box and Limpiar restores focus to search box',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      String query = 'zzzz';
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) {
+                return LiveGuideOverlay(
+                  channels: allChannels,
+                  groupedChannels: grouped,
+                  favoriteChannels: const [],
+                  searchResults: const [],
+                  activeChannelId: 'ch-1',
+                  searchQuery: query,
+                  focusSearchOnOpen: true,
+                  isFavorite: (_) => false,
+                  onSearchChanged: (val) => setState(() => query = val),
+                  onSelectChannel: (_) {},
+                  onToggleFavorite: (_) {},
+                  onClose: () {},
+                );
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Press ArrowDown on search box when searchResults is empty -> must stay focused on search box
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'live_guide_search_box');
+
+      // Move right to Limpiar button and press Select -> clears query and restores focus to search box
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+
+      expect(query, isEmpty);
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'live_guide_search_box');
+    },
+  );
 }

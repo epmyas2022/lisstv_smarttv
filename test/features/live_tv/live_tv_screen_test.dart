@@ -285,4 +285,83 @@ void main() {
       expect(backCalled, isTrue);
     },
   );
+
+  testWidgets(
+    'PopScope intercepts Android TV system back to hide HUD then call onBack, and ExcludeFocus blocks hidden HUD',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      var backCalled = false;
+      when(() => repo.resolveStream('ch-1'))
+          .thenAnswer((_) async => _src(ch1, LiveStreamFormat.hls));
+
+      await tester.pumpWidget(
+        buildApp(
+          factory: (uri, formatHint) => _FakeVideoPlayerController(),
+          onBack: () => backCalled = true,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // PopScope must wrap LiveTvScreen with canPop: false
+      final popScope = tester.widget<PopScope<dynamic>>(
+        find.byWidgetPredicate((w) => w is PopScope),
+      );
+      expect(popScope.canPop, isFalse);
+
+      // First system back hides HUD instead of exiting
+      popScope.onPopInvokedWithResult?.call(false, null);
+      await tester.pumpAndSettle();
+      expect(backCalled, isFalse);
+
+      // Hidden navbar & shelf must have ExcludeFocus(excluding: true)
+      final excludedNodes = tester
+          .widgetList<ExcludeFocus>(find.byType(ExcludeFocus))
+          .where((w) => w.excluding)
+          .length;
+      expect(excludedNodes, greaterThanOrEqualTo(2));
+
+      // Second system back calls onBack
+      popScope.onPopInvokedWithResult?.call(false, null);
+      await tester.pumpAndSettle();
+      expect(backCalled, isTrue);
+    },
+  );
+
+  testWidgets(
+    'runtime playback error after silent retry focuses Reintentar button',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      var callCount = 0;
+      late _FakeVideoPlayerController firstController;
+      when(() => repo.resolveStream('ch-1'))
+          .thenAnswer((_) async => _src(ch1, LiveStreamFormat.hls));
+
+      await tester.pumpWidget(
+        buildApp(
+          factory: (uri, formatHint) {
+            callCount++;
+            if (callCount == 1) {
+              firstController = _FakeVideoPlayerController();
+              return firstController;
+            }
+            return _FakeVideoPlayerController(shouldFailInitialize: true);
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Trigger runtime error -> silent retry fails -> Reintentar receives focus
+      firstController.value = firstController.value.copyWith(
+        errorDescription: 'Network dropped',
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Reintentar'), findsOneWidget);
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'live_tv_retry');
+    },
+  );
 }

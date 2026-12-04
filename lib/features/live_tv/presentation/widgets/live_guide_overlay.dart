@@ -63,6 +63,10 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
   bool _closeFocused = false;
   bool _clearFocused = false;
 
+  bool get _canFocusFirstContent =>
+      _firstContentFocusNode.context != null &&
+      _firstContentFocusNode.canRequestFocus;
+
   @override
   void initState() {
     super.initState();
@@ -72,7 +76,7 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
       if (!mounted) return;
       if (widget.focusSearchOnOpen && _searchBoxFocusNode.canRequestFocus) {
         _searchBoxFocusNode.requestFocus();
-      } else if (_firstContentFocusNode.canRequestFocus) {
+      } else if (_canFocusFirstContent) {
         _firstContentFocusNode.requestFocus();
       } else if (_closeFocusNode.canRequestFocus) {
         _closeFocusNode.requestFocus();
@@ -135,10 +139,10 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      final target = moveToContent && _firstContentFocusNode.canRequestFocus
+      final target = moveToContent && _canFocusFirstContent
           ? _firstContentFocusNode
           : _searchBoxFocusNode;
-      if (target.canRequestFocus) {
+      if (target.context != null && target.canRequestFocus) {
         target.requestFocus();
       }
     });
@@ -231,9 +235,10 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
                                       return KeyEventResult.handled;
                                     }
                                     if (!_isEditingSearch &&
-                                        key == LogicalKeyboardKey.arrowDown &&
-                                        _firstContentFocusNode.canRequestFocus) {
-                                      _firstContentFocusNode.requestFocus();
+                                        key == LogicalKeyboardKey.arrowDown) {
+                                      if (_canFocusFirstContent) {
+                                        _firstContentFocusNode.requestFocus();
+                                      }
                                       return KeyEventResult.handled;
                                     }
                                     return KeyEventResult.ignored;
@@ -326,6 +331,14 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
                                   onSelect: () {
                                     _textController.clear();
                                     widget.onSearchChanged('');
+                                    WidgetsBinding.instance
+                                        .addPostFrameCallback((_) {
+                                      if (!mounted) return;
+                                      if (_searchBoxFocusNode.context != null &&
+                                          _searchBoxFocusNode.canRequestFocus) {
+                                        _searchBoxFocusNode.requestFocus();
+                                      }
+                                    });
                                   },
                                   child: Container(
                                     width: 40,

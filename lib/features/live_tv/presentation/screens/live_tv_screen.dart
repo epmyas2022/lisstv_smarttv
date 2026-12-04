@@ -300,7 +300,11 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
       final active = ref.read(liveTvControllerProvider).valueOrNull?.activeChannel;
       if (active != null && !_silentRetryAttempted) {
         _silentRetryAttempted = true;
-        unawaited(_tuneChannel(active, isSilentRetry: true));
+        Future.microtask(() {
+          if (mounted) {
+            unawaited(_tuneChannel(active, isSilentRetry: true));
+          }
+        });
       } else if (_playerError == null) {
         setState(() {
           _isPlaying = false;
@@ -309,6 +313,13 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
           _hudVisible = true;
         });
         _hudTimer?.cancel();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || _guideOpen) return;
+          if (_retryFocusNode.context != null &&
+              _retryFocusNode.canRequestFocus) {
+            _retryFocusNode.requestFocus();
+          }
+        });
       }
       return;
     }
@@ -404,6 +415,22 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
     }
   }
 
+  void _handleBackNavigation() {
+    if (_guideOpen) {
+      _closeGuide();
+      return;
+    }
+    if (_hudVisible && !_shouldKeepHudOpen) {
+      _hudTimer?.cancel();
+      setState(() => _hudVisible = false);
+      if (_rootFocusNode.canRequestFocus) {
+        _rootFocusNode.requestFocus();
+      }
+      return;
+    }
+    widget.onBack();
+  }
+
   KeyEventResult _handleRootKeyEvent(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     if (_guideOpen) return KeyEventResult.ignored;
@@ -411,15 +438,7 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
     final key = event.logicalKey;
 
     if (key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.goBack) {
-      if (_hudVisible && !_shouldKeepHudOpen) {
-        _hudTimer?.cancel();
-        setState(() => _hudVisible = false);
-        if (_rootFocusNode.canRequestFocus) {
-          _rootFocusNode.requestFocus();
-        }
-        return KeyEventResult.handled;
-      }
-      widget.onBack();
+      _handleBackNavigation();
       return KeyEventResult.handled;
     }
 
@@ -461,7 +480,13 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
   Widget build(BuildContext context) {
     final liveAsync = ref.watch(liveTvControllerProvider);
 
-    return Scaffold(
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        _handleBackNavigation();
+      },
+      child: Scaffold(
       backgroundColor: Colors.black,
       body: Focus(
         focusNode: _rootFocusNode,
@@ -556,23 +581,31 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
                   top: 0,
                   left: 0,
                   right: 0,
-                  child: IgnorePointer(
-                    ignoring: !_effectiveHudVisible || _guideOpen,
-                    child: AnimatedOpacity(
-                      opacity: _effectiveHudVisible && !_guideOpen ? 1.0 : 0.0,
-                      duration: const Duration(milliseconds: 240),
-                      child: TvTopNavbar(
-                        activeDestination: TvNavDestination.liveTv,
-                        navbarFocusScopeNode: _navbarScopeNode,
-                        primaryFocusNode: _navbarPrimaryNode,
-                        onSelectDestination: _handleNavDestination,
-                        onOpenSearch: widget.onOpenSearch,
-                        onOpenProfile: () => unawaited(_handleOpenProfile()),
-                        onMoveDown: () {
-                          if (_shelfPrimaryNode.canRequestFocus) {
-                            _shelfPrimaryNode.requestFocus();
-                          }
-                        },
+                  child: ExcludeFocus(
+                    excluding: !_effectiveHudVisible || _guideOpen,
+                    child: IgnorePointer(
+                      ignoring: !_effectiveHudVisible || _guideOpen,
+                      child: AnimatedOpacity(
+                        opacity: _effectiveHudVisible && !_guideOpen ? 1.0 : 0.0,
+                        duration: const Duration(milliseconds: 240),
+                        child: TvTopNavbar(
+                          activeDestination: TvNavDestination.liveTv,
+                          navbarFocusScopeNode: _navbarScopeNode,
+                          primaryFocusNode: _navbarPrimaryNode,
+                          onSelectDestination: _handleNavDestination,
+                          onOpenSearch: widget.onOpenSearch,
+                          onOpenProfile: () => unawaited(_handleOpenProfile()),
+                          onMoveDown: () {
+                            if (_playerError != null &&
+                                _retryFocusNode.context != null &&
+                                _retryFocusNode.canRequestFocus) {
+                              _retryFocusNode.requestFocus();
+                            } else if (_shelfPrimaryNode.context != null &&
+                                _shelfPrimaryNode.canRequestFocus) {
+                              _shelfPrimaryNode.requestFocus();
+                            }
+                          },
+                        ),
                       ),
                     ),
                   ),
@@ -621,7 +654,12 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
                   onOpenGuide: () => _openGuide(focusSearch: false),
                   onOpenSearch: () => _openGuide(focusSearch: true),
                   onMoveUpToNavbar: () {
-                    if (_navbarPrimaryNode.canRequestFocus) {
+                    if (_playerError != null &&
+                        _retryFocusNode.context != null &&
+                        _retryFocusNode.canRequestFocus) {
+                      _retryFocusNode.requestFocus();
+                    } else if (_navbarPrimaryNode.context != null &&
+                        _navbarPrimaryNode.canRequestFocus) {
                       _navbarPrimaryNode.requestFocus();
                     }
                   },
@@ -656,6 +694,7 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
             );
           },
         ),
+      ),
       ),
     );
   }
