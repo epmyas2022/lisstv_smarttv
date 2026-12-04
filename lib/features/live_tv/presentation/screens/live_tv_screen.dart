@@ -38,7 +38,7 @@ class LiveTvScreen extends ConsumerStatefulWidget {
     required this.onBack,
     this.controllerFactory,
     this.videoBuilder,
-    this.zapDebounceDuration = const Duration(milliseconds: 280),
+    this.zapDebounceDuration = const Duration(milliseconds: 450),
   });
 
   final ValueChanged<String?> onNavigateFilter;
@@ -86,6 +86,7 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
   bool _hudVisible = true;
   bool _guideOpen = false;
   bool _focusSearchOnOpen = false;
+  bool _didInitialShelfFocus = false;
   LiveChannel? _zapToastChannel;
 
   Timer? _hudTimer;
@@ -93,8 +94,7 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
   Timer? _zapDebounceTimer;
   final Map<String, LiveStreamSource> _streamCache = {};
 
-  bool get _shouldKeepHudOpen =>
-      !_isPlaying || _playerError != null || _guideOpen;
+  bool get _shouldKeepHudOpen => _playerError != null || _guideOpen;
 
   bool get _effectiveHudVisible => _hudVisible || _shouldKeepHudOpen;
 
@@ -171,14 +171,28 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
   void _scheduleHudHide() {
     _hudTimer?.cancel();
     _hudTimer = null;
-    if (_shouldKeepHudOpen) return;
+    if (_shouldKeepHudOpen || _isTuning) return;
     _hudTimer = Timer(_hudHideDelay, () {
-      if (!mounted || _shouldKeepHudOpen) return;
+      if (!mounted || _shouldKeepHudOpen || _isTuning) return;
       setState(() => _hudVisible = false);
       if (_rootFocusNode.canRequestFocus) {
         _rootFocusNode.requestFocus();
       }
     });
+  }
+
+  void _focusDefaultVisibleControl() {
+    if (!mounted || _guideOpen || !_effectiveHudVisible) return;
+    if (_playerError != null &&
+        _retryFocusNode.context != null &&
+        _retryFocusNode.canRequestFocus) {
+      _retryFocusNode.requestFocus();
+      return;
+    }
+    if (_shelfPrimaryNode.context != null &&
+        _shelfPrimaryNode.canRequestFocus) {
+      _shelfPrimaryNode.requestFocus();
+    }
   }
 
   void _revealHud({bool focusShelf = false}) {
@@ -188,10 +202,7 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
     _scheduleHudHide();
     if (focusShelf) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || _guideOpen) return;
-        if (_shelfPrimaryNode.canRequestFocus) {
-          _shelfPrimaryNode.requestFocus();
-        }
+        _focusDefaultVisibleControl();
       });
     }
   }
@@ -207,6 +218,12 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
 
   void _ensureActiveChannelTuned(LiveChannel? activeChannel) {
     if (activeChannel == null) return;
+    if (!_didInitialShelfFocus) {
+      _didInitialShelfFocus = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _focusDefaultVisibleControl();
+      });
+    }
     if (_tunedChannelId == activeChannel.id) return;
     _tunedChannelId = activeChannel.id;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -526,6 +543,19 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
       }
     } else {
       _scheduleHudHide();
+      final primary = FocusManager.instance.primaryFocus;
+      if (primary == null || primary == _rootFocusNode) {
+        if (key == LogicalKeyboardKey.arrowUp ||
+            key == LogicalKeyboardKey.arrowDown ||
+            key == LogicalKeyboardKey.arrowLeft ||
+            key == LogicalKeyboardKey.arrowRight ||
+            key == LogicalKeyboardKey.select ||
+            key == LogicalKeyboardKey.enter ||
+            key == LogicalKeyboardKey.numpadEnter) {
+          _focusDefaultVisibleControl();
+          return KeyEventResult.handled;
+        }
+      }
     }
 
     return KeyEventResult.ignored;

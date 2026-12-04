@@ -410,4 +410,33 @@ void main() {
       verify(() => repo.resolveStream('ch-1')).called(1);
     },
   );
+
+  testWidgets(
+    'focuses shelf primary control on load and recovers focus if stranded on root node',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      when(() => repo.resolveStream('ch-1'))
+          .thenAnswer((_) async => _src(ch1, LiveStreamFormat.hls));
+      when(() => repo.resolveStream('ch-2'))
+          .thenAnswer((_) async => _src(ch2, LiveStreamFormat.hls));
+
+      await tester.pumpWidget(
+        buildApp(
+          factory: (uri, formatHint) => _FakeVideoPlayerController(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Shelf primary control receives focus automatically on load (never stuck on root)
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'live_tv_shelf_primary');
+
+      // Pressing Select on Anterior zaps while keeping focus on a real shelf control
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(find.text('Canal 02'), findsOneWidget);
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'live_tv_shelf_primary');
+    },
+  );
 }

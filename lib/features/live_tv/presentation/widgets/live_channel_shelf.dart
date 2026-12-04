@@ -367,6 +367,7 @@ class _LiveChannelShelfState extends State<LiveChannelShelf> {
                                   final channel =
                                       widget.filteredChannels[index];
                                   return LiveChannelCard(
+                                    key: ValueKey(channel.id),
                                     channel: channel,
                                     isActive: channel.id == active.id,
                                     isFavorite: widget.isFavorite(channel.id),
