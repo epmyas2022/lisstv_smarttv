@@ -7,11 +7,11 @@ import 'package:lisstv_smarttv/features/live_tv/domain/repositories/live_tv_repo
 class LiveTvApiRepository implements LiveTvRepository {
   LiveTvApiRepository(
     this._api, {
-    String baseUrl = AppConfig.apiBaseUrl,
-  }) : _baseUrl = baseUrl;
+    this.baseUrl = AppConfig.apiBaseUrl,
+  });
 
   final ApiClient _api;
-  final String _baseUrl;
+  final String baseUrl;
 
   @override
   Future<LiveCatalog> getChannels({String? group, String? search}) async {
@@ -27,7 +27,7 @@ class LiveTvApiRepository implements LiveTvRepository {
       '/api/v1/live/channels',
       query: query.isEmpty ? null : query,
     );
-    return LiveCatalog.fromJson(json, baseUrl: _baseUrl);
+    return LiveCatalog.fromJson(json, baseUrl: baseUrl);
   }
 
   @override
@@ -39,6 +39,6 @@ class LiveTvApiRepository implements LiveTvRepository {
         'mode': 'native',
       },
     );
-    return LiveStreamSource.fromJson(json, baseUrl: _baseUrl);
+    return LiveStreamSource.fromJson(json, baseUrl: baseUrl);
   }
 }
