@@ -119,7 +119,7 @@ void main() {
   );
 
   testWidgets(
-    'D-Pad Select enters native search editing and Escape/ArrowDown exits cleanly without focus errors',
+    'digital TV keyboard types search query via D-Pad and Escape closes guide cleanly',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(1280, 720));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -162,20 +162,15 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Press Select on the focused search pill to enter edit mode
+      // Digital keyboard is open and focused on 'a'
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'live_guide_keyboard_first');
+
+      // Press Select on 'a' -> appends 'a'
       await tester.sendKeyEvent(LogicalKeyboardKey.select);
       await tester.pumpAndSettle();
+      expect(latestQuery, 'a');
 
-      await tester.enterText(find.byType(TextField), 'CNN');
-      await tester.pumpAndSettle();
-      expect(latestQuery, 'CNN');
-
-      // Press Escape while editing -> exits edit mode cleanly without closing guide
-      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-      await tester.pumpAndSettle();
-      expect(closeCount, 0);
-
-      // Press Escape again when not editing -> closes guide
+      // Press Escape -> closes guide
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
       expect(closeCount, 1);
@@ -252,8 +247,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Press ArrowDown on search box when searchResults is empty -> must stay focused on search box
-      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      // Starts on keyboard first key; move Up to search box
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
       await tester.pumpAndSettle();
       expect(FocusManager.instance.primaryFocus?.debugLabel, 'live_guide_search_box');
 

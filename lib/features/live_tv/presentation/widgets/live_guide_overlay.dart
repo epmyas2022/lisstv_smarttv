@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:lisstv_smarttv/app/config/app_config.dart';
 import 'package:lisstv_smarttv/core/widgets/focus/tv_focusable.dart';
+import 'package:lisstv_smarttv/core/widgets/input/tv_onscreen_keyboard.dart';
 import 'package:lisstv_smarttv/features/live_tv/domain/entities/live_channel.dart';
 import 'package:lisstv_smarttv/features/live_tv/presentation/widgets/live_channel_card.dart';
 import 'package:material_ui/material_ui.dart';
@@ -46,22 +47,20 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
   final FocusNode _searchBoxFocusNode = FocusNode(
     debugLabel: 'live_guide_search_box',
   );
-  final FocusNode _textFieldFocusNode = FocusNode(
-    debugLabel: 'live_guide_search_input',
-    canRequestFocus: false,
-  );
-  final FocusNode _closeFocusNode = FocusNode(
-    debugLabel: 'live_guide_close_btn',
+  final FocusNode _keyboardFirstKeyNode = FocusNode(
+    debugLabel: 'live_guide_keyboard_first',
   );
   final FocusNode _clearFocusNode = FocusNode(
     debugLabel: 'live_guide_clear_btn',
   );
+  final FocusNode _closeFocusNode = FocusNode(
+    debugLabel: 'live_guide_close_btn',
+  );
   final FocusNode _firstContentFocusNode = FocusNode(
     debugLabel: 'live_guide_first_content',
   );
-  late final TextEditingController _textController;
 
-  bool _isEditingSearch = false;
+  late bool _showKeyboard;
   bool _searchBoxFocused = false;
   bool _closeFocused = false;
   bool _clearFocused = false;
@@ -73,11 +72,15 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
   @override
   void initState() {
     super.initState();
-    _textController = TextEditingController(text: widget.searchQuery);
-    _textFieldFocusNode.addListener(_onTextFieldFocusChange);
+    _showKeyboard = widget.focusSearchOnOpen;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      if (widget.focusSearchOnOpen && _searchBoxFocusNode.canRequestFocus) {
+      if (_showKeyboard &&
+          _keyboardFirstKeyNode.context != null &&
+          _keyboardFirstKeyNode.canRequestFocus) {
+        _keyboardFirstKeyNode.requestFocus();
+      } else if (widget.focusSearchOnOpen &&
+          _searchBoxFocusNode.canRequestFocus) {
         _searchBoxFocusNode.requestFocus();
       } else if (_canFocusFirstContent) {
         _firstContentFocusNode.requestFocus();
@@ -88,56 +91,32 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
   }
 
   @override
-  void didUpdateWidget(covariant LiveGuideOverlay oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.searchQuery != _textController.text) {
-      _textController.value = TextEditingValue(
-        text: widget.searchQuery,
-        selection: TextSelection.collapsed(offset: widget.searchQuery.length),
-      );
-    }
-  }
-
-  @override
   void dispose() {
-    _textFieldFocusNode.removeListener(_onTextFieldFocusChange);
-    _textController.dispose();
     _guideScopeNode.dispose();
     _searchBoxFocusNode.dispose();
-    _textFieldFocusNode.dispose();
-    _closeFocusNode.dispose();
+    _keyboardFirstKeyNode.dispose();
     _clearFocusNode.dispose();
+    _closeFocusNode.dispose();
     _firstContentFocusNode.dispose();
     super.dispose();
   }
 
-  void _onTextFieldFocusChange() {
-    // Keep editing state until explicit submit or Back/Escape so Android TV IME
-    // (Gboard TV) can receive D-Pad input without flipping TextField to readOnly.
-  }
-
-  void _enterSearchEdit() {
-    if (!_isEditingSearch) {
-      setState(() {
-        _isEditingSearch = true;
-        _textFieldFocusNode.canRequestFocus = true;
-      });
+  void _openKeyboard() {
+    if (!_showKeyboard) {
+      setState(() => _showKeyboard = true);
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      if (_textFieldFocusNode.canRequestFocus) {
-        _textFieldFocusNode.requestFocus();
-        SystemChannels.textInput.invokeMethod<void>('TextInput.show');
+      if (_keyboardFirstKeyNode.context != null &&
+          _keyboardFirstKeyNode.canRequestFocus) {
+        _keyboardFirstKeyNode.requestFocus();
       }
     });
   }
 
-  void _exitSearchEdit({required bool moveToContent}) {
-    if (_isEditingSearch) {
-      _textFieldFocusNode.unfocus();
-      _textFieldFocusNode.canRequestFocus = false;
-      setState(() => _isEditingSearch = false);
-      SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
+  void _closeKeyboard({required bool moveToContent}) {
+    if (_showKeyboard) {
+      setState(() => _showKeyboard = false);
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -150,6 +129,20 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
     });
   }
 
+  void _appendChar(String ch) {
+    widget.onSearchChanged('${widget.searchQuery}$ch');
+  }
+
+  void _backspace() {
+    final current = widget.searchQuery;
+    if (current.isEmpty) return;
+    widget.onSearchChanged(current.substring(0, current.length - 1));
+  }
+
+  void _clearQuery() {
+    widget.onSearchChanged('');
+  }
+
   void _handleSelectChannel(LiveChannel channel) {
     widget.onSelectChannel(channel);
     widget.onClose();
@@ -160,8 +153,8 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
     final key = event.logicalKey;
 
     if (key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.goBack) {
-      if (_isEditingSearch) {
-        _exitSearchEdit(moveToContent: false);
+      if (_showKeyboard && !widget.focusSearchOnOpen) {
+        _closeKeyboard(moveToContent: false);
       } else {
         widget.onClose();
       }
@@ -175,186 +168,181 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
   Widget build(BuildContext context) {
     final trimmed = widget.searchQuery.trim();
     final isSearching = trimmed.isNotEmpty;
-    final groupedEntries = widget.groupedChannels.entries.toList(growable: false);
+    final groupedEntries =
+        widget.groupedChannels.entries.toList(growable: false);
 
     return FocusScope(
       node: _guideScopeNode,
       autofocus: true,
       onKeyEvent: _handleScopeKeyEvent,
       child: Material(
-          color: const Color(0xED090A0D),
-          child: Column(
-            children: [
-              // Sticky top search & close bar
-              Container(
-                padding: const EdgeInsets.fromLTRB(
-                  AppConfig.tvOverscanHorizontal,
-                  AppConfig.tvOverscanVertical,
-                  AppConfig.tvOverscanHorizontal,
-                  16,
+        color: const Color(0xED090A0D),
+        child: Column(
+          children: [
+            // Sticky top search & close bar
+            Container(
+              padding: const EdgeInsets.fromLTRB(
+                AppConfig.tvOverscanHorizontal,
+                AppConfig.tvOverscanVertical,
+                AppConfig.tvOverscanHorizontal,
+                16,
+              ),
+              decoration: const BoxDecoration(
+                color: Color(0xE6090A0D),
+                border: Border(
+                  bottom: BorderSide(color: Color(0x1AFFFFFF)),
                 ),
-                decoration: const BoxDecoration(
-                  color: Color(0xE6090A0D),
-                  border: Border(
-                    bottom: BorderSide(color: Color(0x1AFFFFFF)),
-                  ),
-                ),
-                child: FocusTraversalGroup(
-                  policy: ReadingOrderTraversalPolicy(),
-                  child: Row(
-                    children: [
-                      // D-Pad safe native TextField pill
-                      Expanded(
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 560),
-                          child: Row(
-                            children: [
-                              Expanded(
-                                child: Focus(
-                                  focusNode: _searchBoxFocusNode,
-                                  skipTraversal: _isEditingSearch,
-                                  onFocusChange: (focused) {
-                                    if (_searchBoxFocused != focused) {
-                                      setState(() => _searchBoxFocused = focused);
-                                    }
-                                  },
-                                  onKeyEvent: (_, event) {
-                                    if (event is! KeyDownEvent) {
-                                      return KeyEventResult.ignored;
-                                    }
-                                    final key = event.logicalKey;
-                                    if (!_isEditingSearch &&
-                                        (key == LogicalKeyboardKey.select ||
-                                            key == LogicalKeyboardKey.enter ||
-                                            key == LogicalKeyboardKey.numpadEnter ||
-                                            key == LogicalKeyboardKey.gameButtonA)) {
-                                      _enterSearchEdit();
-                                      return KeyEventResult.handled;
-                                    }
-                                    if (!_isEditingSearch &&
-                                        key == LogicalKeyboardKey.arrowRight) {
-                                      final target = widget.searchQuery.isNotEmpty &&
-                                              _clearFocusNode.context != null &&
-                                              _clearFocusNode.canRequestFocus
-                                          ? _clearFocusNode
-                                          : _closeFocusNode;
-                                      if (target.context != null &&
-                                          target.canRequestFocus) {
-                                        target.requestFocus();
-                                      }
-                                      return KeyEventResult.handled;
-                                    }
-                                    if (!_isEditingSearch &&
-                                        key == LogicalKeyboardKey.arrowDown) {
-                                      if (_canFocusFirstContent) {
-                                        _firstContentFocusNode.requestFocus();
-                                      }
-                                      return KeyEventResult.handled;
-                                    }
+              ),
+              child: FocusTraversalGroup(
+                policy: ReadingOrderTraversalPolicy(),
+                child: Row(
+                  children: [
+                    // Search display pill (opens/focuses digital TV keyboard on Select)
+                    Expanded(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 560),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Focus(
+                                focusNode: _searchBoxFocusNode,
+                                onFocusChange: (focused) {
+                                  if (_searchBoxFocused != focused) {
+                                    setState(() => _searchBoxFocused = focused);
+                                  }
+                                },
+                                onKeyEvent: (_, event) {
+                                  if (event is! KeyDownEvent) {
                                     return KeyEventResult.ignored;
-                                  },
-                                  child: GestureDetector(
-                                    onTap: _enterSearchEdit,
-                                    child: AnimatedContainer(
-                                      duration: const Duration(milliseconds: 160),
-                                      height: 44,
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 14,
+                                  }
+                                  final key = event.logicalKey;
+                                  if (key == LogicalKeyboardKey.select ||
+                                      key == LogicalKeyboardKey.enter ||
+                                      key == LogicalKeyboardKey.numpadEnter ||
+                                      key == LogicalKeyboardKey.gameButtonA) {
+                                    _openKeyboard();
+                                    return KeyEventResult.handled;
+                                  }
+                                  if (key == LogicalKeyboardKey.arrowRight) {
+                                    final target =
+                                        widget.searchQuery.isNotEmpty &&
+                                                _clearFocusNode.context !=
+                                                    null &&
+                                                _clearFocusNode.canRequestFocus
+                                            ? _clearFocusNode
+                                            : _closeFocusNode;
+                                    if (target.context != null &&
+                                        target.canRequestFocus) {
+                                      target.requestFocus();
+                                    }
+                                    return KeyEventResult.handled;
+                                  }
+                                  if (key == LogicalKeyboardKey.arrowDown) {
+                                    if (_showKeyboard &&
+                                        _keyboardFirstKeyNode.context != null &&
+                                        _keyboardFirstKeyNode.canRequestFocus) {
+                                      _keyboardFirstKeyNode.requestFocus();
+                                    } else if (_canFocusFirstContent) {
+                                      _firstContentFocusNode.requestFocus();
+                                    }
+                                    return KeyEventResult.handled;
+                                  }
+                                  return KeyEventResult.ignored;
+                                },
+                                child: GestureDetector(
+                                  onTap: _openKeyboard,
+                                  child: AnimatedContainer(
+                                    duration: const Duration(milliseconds: 160),
+                                    height: 44,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: _showKeyboard || _searchBoxFocused
+                                          ? const Color(0x21FFFFFF)
+                                          : const Color(0x14FFFFFF),
+                                      borderRadius: const BorderRadius.all(
+                                        Radius.circular(999),
                                       ),
-                                      decoration: BoxDecoration(
-                                        color: _isEditingSearch || _searchBoxFocused
-                                            ? const Color(0x21FFFFFF)
-                                            : const Color(0x14FFFFFF),
-                                        borderRadius: const BorderRadius.all(
-                                          Radius.circular(999),
-                                        ),
-                                        border: Border.all(
-                                          color: _isEditingSearch || _searchBoxFocused
-                                              ? const Color(0xEBFFFFFF)
-                                              : const Color(0x26FFFFFF),
-                                          width: _isEditingSearch || _searchBoxFocused
-                                              ? 2.0
-                                              : 1.0,
-                                        ),
+                                      border: Border.all(
+                                        color:
+                                            _showKeyboard || _searchBoxFocused
+                                                ? const Color(0xEBFFFFFF)
+                                                : const Color(0x26FFFFFF),
+                                        width:
+                                            _showKeyboard || _searchBoxFocused
+                                                ? 2.0
+                                                : 1.0,
                                       ),
-                                      child: Row(
-                                        children: [
-                                          const Icon(
-                                            Icons.search_rounded,
-                                            size: 18,
-                                            color: Color(0x8CFFFFFF),
-                                          ),
-                                          const SizedBox(width: 10),
-                                          Expanded(
-                                            child: IgnorePointer(
-                                              ignoring: !_isEditingSearch,
-                                              child: TextField(
-                                                controller: _textController,
-                                                focusNode: _textFieldFocusNode,
-                                                textInputAction:
-                                                    TextInputAction.search,
-                                                style: const TextStyle(
-                                                  fontSize: 14,
-                                                  color: Colors.white,
-                                                ),
-                                                cursorColor: Colors.white,
-                                                decoration: const InputDecoration(
-                                                  isCollapsed: true,
-                                                  border: InputBorder.none,
-                                                  hintText:
-                                                      'Buscar canal por nombre, categoría o número...',
-                                                  hintStyle: TextStyle(
-                                                    fontSize: 14,
-                                                    color: Color(0x73FFFFFF),
-                                                  ),
-                                                ),
-                                                onChanged: widget.onSearchChanged,
-                                                onSubmitted: (_) =>
-                                                    _exitSearchEdit(
-                                                  moveToContent: true,
-                                                ),
-                                              ),
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        const Icon(
+                                          Icons.search_rounded,
+                                          size: 18,
+                                          color: Color(0x8CFFFFFF),
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Expanded(
+                                          child: Text(
+                                            widget.searchQuery.isEmpty
+                                                ? 'Buscar canal por nombre, categoría o número...'
+                                                : widget.searchQuery,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 14,
+                                              color: widget.searchQuery.isEmpty
+                                                  ? const Color(0x73FFFFFF)
+                                                  : Colors.white,
                                             ),
                                           ),
-                                        ],
-                                      ),
+                                        ),
+                                        if (_showKeyboard)
+                                          const Icon(
+                                            Icons.keyboard_rounded,
+                                            size: 16,
+                                            color: Color(0xB3FFFFFF),
+                                          ),
+                                      ],
                                     ),
                                   ),
                                 ),
                               ),
-                              if (widget.searchQuery.isNotEmpty) ...[
-                                const SizedBox(width: 8),
-                                Focus(
-                                  skipTraversal: true,
-                                  onKeyEvent: (_, event) {
-                                    if (event is! KeyDownEvent) {
-                                      return KeyEventResult.ignored;
-                                    }
-                                    if (event.logicalKey ==
-                                        LogicalKeyboardKey.arrowLeft) {
-                                      if (_searchBoxFocusNode.canRequestFocus) {
-                                        _searchBoxFocusNode.requestFocus();
-                                      }
-                                      return KeyEventResult.handled;
-                                    }
-                                    if (event.logicalKey ==
-                                        LogicalKeyboardKey.arrowRight) {
-                                      if (_closeFocusNode.canRequestFocus) {
-                                        _closeFocusNode.requestFocus();
-                                      }
-                                      return KeyEventResult.handled;
-                                    }
-                                    if (event.logicalKey ==
-                                            LogicalKeyboardKey.arrowDown &&
-                                        _canFocusFirstContent) {
-                                      _firstContentFocusNode.requestFocus();
-                                      return KeyEventResult.handled;
-                                    }
+                            ),
+                            if (widget.searchQuery.isNotEmpty) ...[
+                              const SizedBox(width: 8),
+                              Focus(
+                                skipTraversal: true,
+                                onKeyEvent: (_, event) {
+                                  if (event is! KeyDownEvent) {
                                     return KeyEventResult.ignored;
-                                  },
-                                  child: TvFocusable(
-                                    focusNode: _clearFocusNode,
-                                    ensureVisible: false,
+                                  }
+                                  if (event.logicalKey ==
+                                      LogicalKeyboardKey.arrowLeft) {
+                                    if (_searchBoxFocusNode.canRequestFocus) {
+                                      _searchBoxFocusNode.requestFocus();
+                                    }
+                                    return KeyEventResult.handled;
+                                  }
+                                  if (event.logicalKey ==
+                                      LogicalKeyboardKey.arrowRight) {
+                                    if (_closeFocusNode.canRequestFocus) {
+                                      _closeFocusNode.requestFocus();
+                                    }
+                                    return KeyEventResult.handled;
+                                  }
+                                  if (event.logicalKey ==
+                                          LogicalKeyboardKey.arrowDown &&
+                                      _canFocusFirstContent) {
+                                    _firstContentFocusNode.requestFocus();
+                                    return KeyEventResult.handled;
+                                  }
+                                  return KeyEventResult.ignored;
+                                },
+                                child: TvFocusable(
+                                  focusNode: _clearFocusNode,
+                                  ensureVisible: false,
                                   focusScale: 1.08,
                                   focusBorderColor: Colors.transparent,
                                   focusBorderWidth: 0,
@@ -367,8 +355,7 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
                                     }
                                   },
                                   onSelect: () {
-                                    _textController.clear();
-                                    widget.onSearchChanged('');
+                                    _clearQuery();
                                     WidgetsBinding.instance
                                         .addPostFrameCallback((_) {
                                       if (!mounted) return;
@@ -401,56 +388,56 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
                                     ),
                                   ),
                                 ),
-                                ),
-                              ],
+                              ),
                             ],
-                          ),
+                          ],
                         ),
                       ),
-                      const SizedBox(width: 16),
-                      Text(
-                        isSearching
-                            ? '${widget.searchResults.length} resultados'
-                            : '${widget.channels.length} canales en vivo',
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: Color(0x80FFFFFF),
-                        ),
+                    ),
+                    const SizedBox(width: 16),
+                    Text(
+                      isSearching
+                          ? '${widget.searchResults.length} resultados'
+                          : '${widget.channels.length} canales en vivo',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: Color(0x80FFFFFF),
                       ),
-                      const SizedBox(width: 16),
-                      Focus(
-                        skipTraversal: true,
-                        onKeyEvent: (_, event) {
-                          if (event is! KeyDownEvent) {
-                            return KeyEventResult.ignored;
-                          }
-                          if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
-                            final target = widget.searchQuery.isNotEmpty &&
-                                    _clearFocusNode.context != null &&
-                                    _clearFocusNode.canRequestFocus
-                                ? _clearFocusNode
-                                : _searchBoxFocusNode;
-                            if (target.context != null &&
-                                target.canRequestFocus) {
-                              target.requestFocus();
-                            }
-                            return KeyEventResult.handled;
-                          }
-                          if (event.logicalKey ==
-                                  LogicalKeyboardKey.arrowDown &&
-                              _canFocusFirstContent) {
-                            _firstContentFocusNode.requestFocus();
-                            return KeyEventResult.handled;
-                          }
+                    ),
+                    const SizedBox(width: 16),
+                    Focus(
+                      skipTraversal: true,
+                      onKeyEvent: (_, event) {
+                        if (event is! KeyDownEvent) {
                           return KeyEventResult.ignored;
-                        },
-                        child: TvFocusable(
-                          focusNode: _closeFocusNode,
-                          ensureVisible: false,
+                        }
+                        if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
+                          final target = widget.searchQuery.isNotEmpty &&
+                                  _clearFocusNode.context != null &&
+                                  _clearFocusNode.canRequestFocus
+                              ? _clearFocusNode
+                              : _searchBoxFocusNode;
+                          if (target.context != null &&
+                              target.canRequestFocus) {
+                            target.requestFocus();
+                          }
+                          return KeyEventResult.handled;
+                        }
+                        if (event.logicalKey == LogicalKeyboardKey.arrowDown &&
+                            _canFocusFirstContent) {
+                          _firstContentFocusNode.requestFocus();
+                          return KeyEventResult.handled;
+                        }
+                        return KeyEventResult.ignored;
+                      },
+                      child: TvFocusable(
+                        focusNode: _closeFocusNode,
+                        ensureVisible: false,
                         focusScale: 1.06,
                         focusBorderColor: Colors.transparent,
                         focusBorderWidth: 0,
-                        borderRadius: const BorderRadius.all(Radius.circular(999)),
+                        borderRadius:
+                            const BorderRadius.all(Radius.circular(999)),
                         onFocusChange: (f) {
                           if (_closeFocused != f) {
                             setState(() => _closeFocused = f);
@@ -477,7 +464,8 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
                           child: const Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(Icons.close_rounded, size: 16, color: Colors.white),
+                              Icon(Icons.close_rounded,
+                                  size: 16, color: Colors.white),
                               SizedBox(width: 6),
                               Text(
                                 'Cerrar',
@@ -491,24 +479,66 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
                           ),
                         ),
                       ),
-                      ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
               ),
-              // Scrollable Guide Content
-              Expanded(
-                child: isSearching
-                    ? _buildSearchResults(trimmed)
-                    : _buildGroupedShelves(groupedEntries),
+            ),
+            // Body: optional inline TV keyboard on left + channels/results on right
+            Expanded(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (_showKeyboard)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(
+                        AppConfig.tvOverscanHorizontal,
+                        20,
+                        0,
+                        AppConfig.tvOverscanVertical,
+                      ),
+                      child: SizedBox(
+                        width: 310,
+                        child: TvOnscreenKeyboard(
+                          compact: true,
+                          submitLabel: 'Ver',
+                          firstKeyFocusNode: _keyboardFirstKeyNode,
+                          onChar: _appendChar,
+                          onBackspace: _backspace,
+                          onClear: _clearQuery,
+                          onSubmit: () => _closeKeyboard(moveToContent: true),
+                          onMoveUpFromTopRow: () {
+                            if (_searchBoxFocusNode.context != null &&
+                                _searchBoxFocusNode.canRequestFocus) {
+                              _searchBoxFocusNode.requestFocus();
+                            }
+                          },
+                          onMoveRightFromEnd: () {
+                            if (_canFocusFirstContent) {
+                              _firstContentFocusNode.requestFocus();
+                            }
+                          },
+                        ),
+                      ),
+                    ),
+                  Expanded(
+                    child: isSearching
+                        ? _buildSearchResults(
+                            trimmed,
+                            crossAxisCount: _showKeyboard ? 3 : 5,
+                          )
+                        : _buildGroupedShelves(groupedEntries),
+                  ),
+                ],
               ),
-            ],
-          ),
+            ),
+          ],
         ),
+      ),
     );
   }
 
-  Widget _buildSearchResults(String trimmed) {
+  Widget _buildSearchResults(String trimmed, {required int crossAxisCount}) {
     if (widget.searchResults.isEmpty) {
       return Center(
         child: Padding(
@@ -540,14 +570,14 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
 
     return GridView.builder(
       clipBehavior: Clip.none,
-      padding: const EdgeInsets.fromLTRB(
-        AppConfig.tvOverscanHorizontal,
+      padding: EdgeInsets.fromLTRB(
+        _showKeyboard ? 24 : AppConfig.tvOverscanHorizontal,
         24,
         AppConfig.tvOverscanHorizontal,
         AppConfig.tvOverscanVertical + 24,
       ),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 5,
+      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: crossAxisCount,
         crossAxisSpacing: 20,
         mainAxisSpacing: 22,
         childAspectRatio: 1.15,
@@ -579,8 +609,8 @@ class _LiveGuideOverlayState extends State<LiveGuideOverlay> {
     }
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(
-        AppConfig.tvOverscanHorizontal,
+      padding: EdgeInsets.fromLTRB(
+        _showKeyboard ? 24 : AppConfig.tvOverscanHorizontal,
         24,
         AppConfig.tvOverscanHorizontal,
         AppConfig.tvOverscanVertical + 24,

@@ -447,16 +447,19 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
   }
 
   void _closeGuide() {
+    // Move focus out of LiveGuideOverlay's FocusScope BEFORE unmounting it so
+    // Flutter never drops primaryFocus to rootScope (which freezes D-Pad input).
+    if (_rootFocusNode.context != null && _rootFocusNode.canRequestFocus) {
+      _rootFocusNode.requestFocus();
+    }
     setState(() {
       _guideOpen = false;
       _focusSearchOnOpen = false;
+      _hudVisible = true;
     });
     _scheduleHudHide();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      if (_shelfPrimaryNode.canRequestFocus) {
-        _shelfPrimaryNode.requestFocus();
-      }
+      _focusDefaultVisibleControl();
     });
   }
 

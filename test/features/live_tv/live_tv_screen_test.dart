@@ -479,4 +479,40 @@ void main() {
       expect(find.text('Canal 01'), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'closing LiveGuideOverlay via Cerrar restores focus to shelf without freezing D-Pad',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      when(() => repo.resolveStream('ch-1'))
+          .thenAnswer((_) async => _src(ch1, LiveStreamFormat.hls));
+      when(() => repo.resolveStream('ch-2'))
+          .thenAnswer((_) async => _src(ch2, LiveStreamFormat.hls));
+
+      await tester.pumpWidget(
+        buildApp(
+          factory: (uri, formatHint) => _FakeVideoPlayerController(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Open Guide
+      await tester.tap(find.text('Guía completa'));
+      await tester.pumpAndSettle();
+      expect(find.text('Cerrar'), findsOneWidget);
+
+      // Click Cerrar
+      await tester.tap(find.text('Cerrar'));
+      await tester.pumpAndSettle();
+      expect(find.text('Cerrar'), findsNothing);
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'live_tv_shelf_primary');
+
+      // Shelf D-Pad still works immediately after closing Guide
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(find.text('Canal 02'), findsOneWidget);
+    },
+  );
 }
