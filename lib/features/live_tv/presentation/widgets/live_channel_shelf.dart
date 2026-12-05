@@ -62,6 +62,7 @@ class LiveChannelShelf extends StatefulWidget {
 
 class _LiveChannelShelfState extends State<LiveChannelShelf> {
   final ScrollController _railController = ScrollController();
+  final FocusNode _signalFocusNode = FocusNode(debugLabel: 'live_signal_pill');
 
   @override
   void initState() {
@@ -83,6 +84,7 @@ class _LiveChannelShelfState extends State<LiveChannelShelf> {
   @override
   void dispose() {
     _railController.dispose();
+    _signalFocusNode.dispose();
     super.dispose();
   }
 
@@ -103,9 +105,29 @@ class _LiveChannelShelfState extends State<LiveChannelShelf> {
     );
   }
 
+  void _handleMoveUpFromActions() {
+    if (widget.activeChannel.effectiveSources.length > 1 &&
+        widget.onSelectSourceIndex != null &&
+        _signalFocusNode.context != null &&
+        _signalFocusNode.canRequestFocus) {
+      _signalFocusNode.requestFocus();
+      return;
+    }
+    widget.onMoveUpToNavbar?.call();
+  }
+
+  void _handleMoveDownFromSignals() {
+    final target = widget.primaryFocusNode;
+    if (target != null && target.context != null && target.canRequestFocus) {
+      target.requestFocus();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final active = widget.activeChannel;
+    final hasMultipleSignals =
+        active.effectiveSources.length > 1 && widget.onSelectSourceIndex != null;
 
     return Positioned(
       left: 0,
@@ -236,73 +258,85 @@ class _LiveChannelShelfState extends State<LiveChannelShelf> {
                           ),
                         ),
                         const SizedBox(width: 16),
-                        FocusTraversalGroup(
-                          policy: ReadingOrderTraversalPolicy(),
-                          child: Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              if (active.effectiveSources.length > 1 &&
-                                  widget.onSelectSourceIndex != null)
-                                _SignalSegmentedPill(
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (hasMultipleSignals) ...[
+                              FocusTraversalGroup(
+                                policy: ReadingOrderTraversalPolicy(),
+                                child: _SignalSegmentedPill(
                                   count: active.effectiveSources.length,
                                   activeIndex: widget.activeSourceIndex,
+                                  firstSegmentFocusNode: _signalFocusNode,
                                   onSelect: widget.onSelectSourceIndex!,
                                   onMoveUp: widget.onMoveUpToNavbar,
+                                  onMoveDown: _handleMoveDownFromSignals,
                                 ),
-                              _FrostedActionPill(
-                                focusNode: widget.primaryFocusNode,
-                                icon: Icons.chevron_left_rounded,
-                                label: 'Anterior',
-                                onSelect: widget.onPrevChannel,
-                                onMoveUp: widget.onMoveUpToNavbar,
                               ),
-                              _FrostedActionPill(
-                                icon: Icons.chevron_right_rounded,
-                                label: 'Siguiente',
-                                trailingIcon: true,
-                                onSelect: widget.onNextChannel,
-                                onMoveUp: widget.onMoveUpToNavbar,
-                              ),
-                              _FrostedActionPill(
-                                icon: widget.isActiveFavorite
-                                    ? Icons.favorite_rounded
-                                    : Icons.favorite_border_rounded,
-                                iconColor: widget.isActiveFavorite
-                                    ? const Color(0xFFFF2D38)
-                                    : null,
-                                semanticLabel: widget.isActiveFavorite
-                                    ? 'Quitar de favoritos'
-                                    : 'Agregar a favoritos',
-                                onSelect: () =>
-                                    widget.onToggleFavorite(active.id),
-                                onMoveUp: widget.onMoveUpToNavbar,
-                              ),
-                              _FrostedActionPill(
-                                icon: widget.muted
-                                    ? Icons.volume_off_rounded
-                                    : Icons.volume_up_rounded,
-                                semanticLabel: widget.muted
-                                    ? 'Activar sonido'
-                                    : 'Silenciar',
-                                onSelect: widget.onToggleMute,
-                                onMoveUp: widget.onMoveUpToNavbar,
-                              ),
-                              _FrostedActionPill(
-                                icon: Icons.search_rounded,
-                                label: 'Buscar canal',
-                                onSelect: widget.onOpenSearch,
-                                onMoveUp: widget.onMoveUpToNavbar,
-                              ),
-                              _FrostedActionPill(
-                                icon: Icons.grid_view_rounded,
-                                label: 'Guía completa',
-                                onSelect: widget.onOpenGuide,
-                                onMoveUp: widget.onMoveUpToNavbar,
-                              ),
+                              const SizedBox(height: 8),
                             ],
-                          ),
+                            FocusTraversalGroup(
+                              policy: ReadingOrderTraversalPolicy(),
+                              child: Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  _FrostedActionPill(
+                                    focusNode: widget.primaryFocusNode,
+                                    icon: Icons.chevron_left_rounded,
+                                    label: 'Anterior',
+                                    onSelect: widget.onPrevChannel,
+                                    onMoveUp: _handleMoveUpFromActions,
+                                  ),
+                                  _FrostedActionPill(
+                                    icon: Icons.chevron_right_rounded,
+                                    label: 'Siguiente',
+                                    trailingIcon: true,
+                                    onSelect: widget.onNextChannel,
+                                    onMoveUp: _handleMoveUpFromActions,
+                                  ),
+                                  _FrostedActionPill(
+                                    icon: widget.isActiveFavorite
+                                        ? Icons.favorite_rounded
+                                        : Icons.favorite_border_rounded,
+                                    iconColor: widget.isActiveFavorite
+                                        ? const Color(0xFFFF2D38)
+                                        : null,
+                                    semanticLabel: widget.isActiveFavorite
+                                        ? 'Quitar de favoritos'
+                                        : 'Agregar a favoritos',
+                                    onSelect: () =>
+                                        widget.onToggleFavorite(active.id),
+                                    onMoveUp: _handleMoveUpFromActions,
+                                  ),
+                                  _FrostedActionPill(
+                                    icon: widget.muted
+                                        ? Icons.volume_off_rounded
+                                        : Icons.volume_up_rounded,
+                                    semanticLabel: widget.muted
+                                        ? 'Activar sonido'
+                                        : 'Silenciar',
+                                    onSelect: widget.onToggleMute,
+                                    onMoveUp: _handleMoveUpFromActions,
+                                  ),
+                                  _FrostedActionPill(
+                                    icon: Icons.search_rounded,
+                                    label: 'Buscar canal',
+                                    onSelect: widget.onOpenSearch,
+                                    onMoveUp: _handleMoveUpFromActions,
+                                  ),
+                                  _FrostedActionPill(
+                                    icon: Icons.grid_view_rounded,
+                                    label: 'Guía completa',
+                                    onSelect: widget.onOpenGuide,
+                                    onMoveUp: _handleMoveUpFromActions,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     ),
@@ -406,19 +440,23 @@ class _SignalSegmentedPill extends StatelessWidget {
     required this.count,
     required this.activeIndex,
     required this.onSelect,
+    this.firstSegmentFocusNode,
     this.onMoveUp,
+    this.onMoveDown,
   });
 
   final int count;
   final int activeIndex;
   final ValueChanged<int> onSelect;
+  final FocusNode? firstSegmentFocusNode;
   final VoidCallback? onMoveUp;
+  final VoidCallback? onMoveDown;
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      height: 36,
-      padding: const EdgeInsets.only(left: 12, right: 4),
+      height: 30,
+      padding: const EdgeInsets.only(left: 11, right: 3),
       decoration: BoxDecoration(
         color: const Color(0x991C1C20),
         borderRadius: const BorderRadius.all(Radius.circular(999)),
@@ -426,8 +464,8 @@ class _SignalSegmentedPill extends StatelessWidget {
         boxShadow: const [
           BoxShadow(
             color: Color(0x73000000),
-            blurRadius: 20,
-            offset: Offset(0, 8),
+            blurRadius: 16,
+            offset: Offset(0, 6),
           ),
         ],
       ),
@@ -436,14 +474,14 @@ class _SignalSegmentedPill extends StatelessWidget {
         children: [
           const Icon(
             Icons.sensors_rounded,
-            size: 15,
+            size: 13.5,
             color: Color(0xB3FFFFFF),
           ),
-          const SizedBox(width: 6),
+          const SizedBox(width: 5),
           const Text(
             'Señal',
             style: TextStyle(
-              fontSize: 11.5,
+              fontSize: 11,
               fontWeight: FontWeight.w500,
               color: Color(0xBFFFFFFF),
             ),
@@ -454,8 +492,10 @@ class _SignalSegmentedPill extends StatelessWidget {
             _SignalSegmentButton(
               index: i,
               selected: i == activeIndex,
+              focusNode: i == 0 ? firstSegmentFocusNode : null,
               onSelect: () => onSelect(i),
               onMoveUp: onMoveUp,
+              onMoveDown: onMoveDown,
             ),
           ],
         ],
@@ -469,13 +509,17 @@ class _SignalSegmentButton extends StatefulWidget {
     required this.index,
     required this.selected,
     required this.onSelect,
+    this.focusNode,
     this.onMoveUp,
+    this.onMoveDown,
   });
 
   final int index;
   final bool selected;
   final VoidCallback onSelect;
+  final FocusNode? focusNode;
   final VoidCallback? onMoveUp;
+  final VoidCallback? onMoveDown;
 
   @override
   State<_SignalSegmentButton> createState() => _SignalSegmentButtonState();
@@ -491,6 +535,7 @@ class _SignalSegmentButtonState extends State<_SignalSegmentButton> {
       selected: widget.selected,
       label: 'Señal ${widget.index + 1}',
       child: TvFocusable(
+        focusNode: widget.focusNode,
         ensureVisible: false,
         focusScale: 1.08,
         focusBorderColor: Colors.transparent,
@@ -504,9 +549,9 @@ class _SignalSegmentButtonState extends State<_SignalSegmentButton> {
         onSelect: widget.onSelect,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 150),
-          constraints: const BoxConstraints(minWidth: 28),
-          height: 28,
-          padding: const EdgeInsets.symmetric(horizontal: 8),
+          constraints: const BoxConstraints(minWidth: 24),
+          height: 24,
+          padding: const EdgeInsets.symmetric(horizontal: 7),
           alignment: Alignment.center,
           decoration: BoxDecoration(
             color: widget.selected
@@ -523,7 +568,7 @@ class _SignalSegmentButtonState extends State<_SignalSegmentButton> {
           child: Text(
             '${widget.index + 1}',
             style: TextStyle(
-              fontSize: 12,
+              fontSize: 11.5,
               fontWeight: FontWeight.w700,
               color: widget.selected
                   ? const Color(0xFF0A0A0C)
@@ -534,13 +579,19 @@ class _SignalSegmentButtonState extends State<_SignalSegmentButton> {
       ),
     );
 
-    if (widget.onMoveUp == null) return button;
+    if (widget.onMoveUp == null && widget.onMoveDown == null) return button;
     return Focus(
       skipTraversal: true,
       onKeyEvent: (_, event) {
-        if (event is KeyDownEvent &&
-            event.logicalKey == LogicalKeyboardKey.arrowUp) {
+        if (event is! KeyDownEvent) return KeyEventResult.ignored;
+        if (event.logicalKey == LogicalKeyboardKey.arrowUp &&
+            widget.onMoveUp != null) {
           widget.onMoveUp!();
+          return KeyEventResult.handled;
+        }
+        if (event.logicalKey == LogicalKeyboardKey.arrowDown &&
+            widget.onMoveDown != null) {
+          widget.onMoveDown!();
           return KeyEventResult.handled;
         }
         return KeyEventResult.ignored;
