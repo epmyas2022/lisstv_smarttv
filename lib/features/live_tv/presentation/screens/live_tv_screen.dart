@@ -77,6 +77,8 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
 
   VideoPlayerController? _videoController;
   String? _tunedChannelId;
+  int _activeSourceIndex = 0;
+  final Set<String> _failedSourceIds = {};
   int _playbackGeneration = 0;
   bool _silentRetryAttempted = false;
   bool _isTuning = false;
@@ -227,17 +229,37 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
     }
     if (_tunedChannelId == activeChannel.id) return;
     _tunedChannelId = activeChannel.id;
+    _activeSourceIndex = 0;
+    _failedSourceIds.clear();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      unawaited(_tuneChannel(activeChannel, isSilentRetry: false));
+      unawaited(_tuneChannel(activeChannel, isSilentRetry: false, sourceIndex: 0));
     });
+  }
+
+  int? _findNextUntriedSourceIndex(LiveChannel channel, int currentIndex) {
+    final sources = channel.effectiveSources;
+    if (sources.length <= 1) return null;
+    for (var offset = 1; offset < sources.length; offset++) {
+      final candidateIdx = (currentIndex + offset) % sources.length;
+      if (!_failedSourceIds.contains(sources[candidateIdx].id)) {
+        return candidateIdx;
+      }
+    }
+    return null;
   }
 
   Future<void> _tuneChannel(
     LiveChannel channel, {
     required bool isSilentRetry,
+    int? sourceIndex,
   }) async {
     final generation = ++_playbackGeneration;
+    final sources = channel.effectiveSources;
+    final effectiveIndex =
+        (sourceIndex ?? _activeSourceIndex).clamp(0, sources.length - 1);
+    final activeSignal = sources[effectiveIndex];
+
     if (!isSilentRetry) {
       _silentRetryAttempted = false;
     }
@@ -245,6 +267,7 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
     _disposeVideoController();
     if (mounted) {
       setState(() {
+        _activeSourceIndex = effectiveIndex;
         _isTuning = true;
         _isPlaying = false;
         _playerError = null;
@@ -254,7 +277,7 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
     try {
       LiveStreamSource? source;
       if (!isSilentRetry) {
-        final cached = _streamCache[channel.id];
+        final cached = _streamCache[activeSignal.id];
         final expiresAt = cached?.expiresAt;
         final isFresh = cached != null &&
             (expiresAt == null ||
@@ -265,13 +288,13 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
           source = cached;
         }
       } else {
-        _streamCache.remove(channel.id);
+        _streamCache.remove(activeSignal.id);
       }
 
       if (source == null) {
         final repo = ref.read(liveTvRepositoryProvider);
-        source = await repo.resolveStream(channel.id);
-        _streamCache[channel.id] = source;
+        source = await repo.resolveStream(activeSignal.id);
+        _streamCache[activeSignal.id] = source;
       }
 
       if (!mounted || generation != _playbackGeneration) return;
@@ -311,6 +334,7 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
       }
 
       controller.addListener(_onVideoTick);
+      _failedSourceIds.clear();
       setState(() {
         _videoController = controller;
         _isTuning = false;
@@ -320,11 +344,30 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
       _scheduleHudHide();
     } catch (err) {
       if (!mounted || generation != _playbackGeneration) return;
-      _streamCache.remove(channel.id);
+      _streamCache.remove(activeSignal.id);
+      _failedSourceIds.add(activeSignal.id);
 
-      if (!_silentRetryAttempted) {
+      final nextBackupIdx = _findNextUntriedSourceIndex(channel, effectiveIndex);
+      if (nextBackupIdx != null) {
+        unawaited(
+          _tuneChannel(
+            channel,
+            isSilentRetry: false,
+            sourceIndex: nextBackupIdx,
+          ),
+        );
+        return;
+      }
+
+      if (sources.length == 1 && !_silentRetryAttempted) {
         _silentRetryAttempted = true;
-        unawaited(_tuneChannel(channel, isSilentRetry: true));
+        unawaited(
+          _tuneChannel(
+            channel,
+            isSilentRetry: true,
+            sourceIndex: effectiveIndex,
+          ),
+        );
         return;
       }
 
@@ -354,14 +397,42 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
 
     if (val.hasError && !_isTuning) {
       final active = ref.read(liveTvControllerProvider).valueOrNull?.activeChannel;
-      if (active != null && !_silentRetryAttempted) {
-        _silentRetryAttempted = true;
-        Future.microtask(() {
-          if (mounted) {
-            unawaited(_tuneChannel(active, isSilentRetry: true));
-          }
-        });
-      } else if (_playerError == null) {
+      if (active != null) {
+        final sources = active.effectiveSources;
+        final safeIdx = _activeSourceIndex.clamp(0, sources.length - 1);
+        _failedSourceIds.add(sources[safeIdx].id);
+        final nextBackupIdx = _findNextUntriedSourceIndex(active, safeIdx);
+        if (nextBackupIdx != null) {
+          Future.microtask(() {
+            if (mounted) {
+              unawaited(
+                _tuneChannel(
+                  active,
+                  isSilentRetry: false,
+                  sourceIndex: nextBackupIdx,
+                ),
+              );
+            }
+          });
+          return;
+        }
+        if (sources.length == 1 && !_silentRetryAttempted) {
+          _silentRetryAttempted = true;
+          Future.microtask(() {
+            if (mounted) {
+              unawaited(
+                _tuneChannel(
+                  active,
+                  isSilentRetry: true,
+                  sourceIndex: safeIdx,
+                ),
+              );
+            }
+          });
+          return;
+        }
+      }
+      if (_playerError == null) {
         setState(() {
           _isPlaying = false;
           _playerError =
@@ -392,7 +463,9 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
     _zapDebounceTimer?.cancel();
     ref.read(liveTvControllerProvider.notifier).selectChannel(channel);
     _tunedChannelId = channel.id;
-    unawaited(_tuneChannel(channel, isSilentRetry: false));
+    _activeSourceIndex = 0;
+    _failedSourceIds.clear();
+    unawaited(_tuneChannel(channel, isSilentRetry: false, sourceIndex: 0));
     if (silentHud) {
       _flashZapToast(channel);
     } else {
@@ -400,13 +473,22 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
     }
   }
 
+  void _handleSelectSourceIndex(LiveChannel channel, int index) {
+    _zapDebounceTimer?.cancel();
+    _failedSourceIds.clear();
+    unawaited(_tuneChannel(channel, isSilentRetry: false, sourceIndex: index));
+    _revealHud();
+  }
+
   void _zapByOffset(int offset, {bool silentHud = false}) {
     final next = ref.read(liveTvControllerProvider.notifier).zapByOffset(offset);
     if (next == null) return;
     _tunedChannelId = next.id;
+    _activeSourceIndex = 0;
+    _failedSourceIds.clear();
     _zapDebounceTimer?.cancel();
     if (widget.zapDebounceDuration == Duration.zero) {
-      unawaited(_tuneChannel(next, isSilentRetry: false));
+      unawaited(_tuneChannel(next, isSilentRetry: false, sourceIndex: 0));
     } else {
       // Update UI & toast immediately, debounce ExoPlayer teardown/init on rapid zaps.
       _playbackGeneration++;
@@ -418,7 +500,7 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
       });
       _zapDebounceTimer = Timer(widget.zapDebounceDuration, () {
         if (!mounted || _tunedChannelId != next.id) return;
-        unawaited(_tuneChannel(next, isSilentRetry: false));
+        unawaited(_tuneChannel(next, isSilentRetry: false, sourceIndex: 0));
       });
     }
     if (silentHud) {
@@ -669,11 +751,20 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
                 if (_isTuning || _playerError != null)
                   LivePlayerStatusOverlay(
                     channel: active,
+                    activeSourceIndex: _activeSourceIndex,
                     isLoading: _isTuning,
                     errorMessage: _playerError,
                     retryFocusNode: _retryFocusNode,
-                    onRetry: () =>
-                        unawaited(_tuneChannel(active, isSilentRetry: false)),
+                    onRetry: () {
+                      _failedSourceIds.clear();
+                      unawaited(
+                        _tuneChannel(
+                          active,
+                          isSilentRetry: false,
+                          sourceIndex: _activeSourceIndex,
+                        ),
+                      );
+                    },
                     onNextChannel: () => _zapByOffset(1),
                   ),
 
@@ -724,6 +815,7 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
                 LiveChannelShelf(
                   visible: _effectiveHudVisible && !_guideOpen,
                   activeChannel: active,
+                  activeSourceIndex: _activeSourceIndex,
                   filteredChannels: liveState.filteredChannels,
                   categories: liveState.categories,
                   selectedCategory: liveState.selectedCategory,
@@ -741,6 +833,8 @@ class _LiveTvScreenState extends ConsumerState<LiveTvScreen>
                   },
                   onSelectChannel: (ch) =>
                       _handleSelectChannel(ch, silentHud: false),
+                  onSelectSourceIndex: (idx) =>
+                      _handleSelectSourceIndex(active, idx),
                   onToggleFavorite: (id) {
                     unawaited(
                       ref

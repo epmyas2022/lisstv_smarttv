@@ -26,6 +26,8 @@ class LiveChannelShelf extends StatefulWidget {
     required this.onToggleMute,
     required this.onOpenGuide,
     required this.onOpenSearch,
+    this.activeSourceIndex = 0,
+    this.onSelectSourceIndex,
     this.shelfFocusScopeNode,
     this.primaryFocusNode,
     this.onMoveUpToNavbar,
@@ -33,6 +35,7 @@ class LiveChannelShelf extends StatefulWidget {
 
   final bool visible;
   final LiveChannel activeChannel;
+  final int activeSourceIndex;
   final List<LiveChannel> filteredChannels;
   final List<String> categories;
   final String selectedCategory;
@@ -42,6 +45,7 @@ class LiveChannelShelf extends StatefulWidget {
   final bool Function(String id) isFavorite;
   final ValueChanged<String> onSelectCategory;
   final ValueChanged<LiveChannel> onSelectChannel;
+  final ValueChanged<int>? onSelectSourceIndex;
   final ValueChanged<String> onToggleFavorite;
   final VoidCallback onPrevChannel;
   final VoidCallback onNextChannel;
@@ -239,6 +243,14 @@ class _LiveChannelShelfState extends State<LiveChannelShelf> {
                             runSpacing: 8,
                             crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
+                              if (active.effectiveSources.length > 1 &&
+                                  widget.onSelectSourceIndex != null)
+                                _SignalSegmentedPill(
+                                  count: active.effectiveSources.length,
+                                  activeIndex: widget.activeSourceIndex,
+                                  onSelect: widget.onSelectSourceIndex!,
+                                  onMoveUp: widget.onMoveUpToNavbar,
+                                ),
                               _FrostedActionPill(
                                 focusNode: widget.primaryFocusNode,
                                 icon: Icons.chevron_left_rounded,
@@ -385,6 +397,155 @@ class _LiveChannelShelfState extends State<LiveChannelShelf> {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _SignalSegmentedPill extends StatelessWidget {
+  const _SignalSegmentedPill({
+    required this.count,
+    required this.activeIndex,
+    required this.onSelect,
+    this.onMoveUp,
+  });
+
+  final int count;
+  final int activeIndex;
+  final ValueChanged<int> onSelect;
+  final VoidCallback? onMoveUp;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 36,
+      padding: const EdgeInsets.only(left: 12, right: 4),
+      decoration: BoxDecoration(
+        color: const Color(0x991C1C20),
+        borderRadius: const BorderRadius.all(Radius.circular(999)),
+        border: Border.all(color: const Color(0x26FFFFFF)),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x73000000),
+            blurRadius: 20,
+            offset: Offset(0, 8),
+          ),
+        ],
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(
+            Icons.sensors_rounded,
+            size: 15,
+            color: Color(0xB3FFFFFF),
+          ),
+          const SizedBox(width: 6),
+          const Text(
+            'Señal',
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w500,
+              color: Color(0xBFFFFFFF),
+            ),
+          ),
+          const SizedBox(width: 6),
+          for (var i = 0; i < count; i++) ...[
+            if (i > 0) const SizedBox(width: 2),
+            _SignalSegmentButton(
+              index: i,
+              selected: i == activeIndex,
+              onSelect: () => onSelect(i),
+              onMoveUp: onMoveUp,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _SignalSegmentButton extends StatefulWidget {
+  const _SignalSegmentButton({
+    required this.index,
+    required this.selected,
+    required this.onSelect,
+    this.onMoveUp,
+  });
+
+  final int index;
+  final bool selected;
+  final VoidCallback onSelect;
+  final VoidCallback? onMoveUp;
+
+  @override
+  State<_SignalSegmentButton> createState() => _SignalSegmentButtonState();
+}
+
+class _SignalSegmentButtonState extends State<_SignalSegmentButton> {
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final button = Semantics(
+      button: true,
+      selected: widget.selected,
+      label: 'Señal ${widget.index + 1}',
+      child: TvFocusable(
+        ensureVisible: false,
+        focusScale: 1.08,
+        focusBorderColor: Colors.transparent,
+        focusBorderWidth: 0,
+        borderRadius: const BorderRadius.all(Radius.circular(999)),
+        onFocusChange: (focused) {
+          if (_focused != focused) {
+            setState(() => _focused = focused);
+          }
+        },
+        onSelect: widget.onSelect,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 150),
+          constraints: const BoxConstraints(minWidth: 28),
+          height: 28,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: widget.selected
+                ? Colors.white
+                : (_focused
+                    ? const Color(0x38FFFFFF)
+                    : Colors.transparent),
+            borderRadius: const BorderRadius.all(Radius.circular(999)),
+            border: Border.all(
+              color: _focused ? const Color(0xEBFFFFFF) : Colors.transparent,
+              width: _focused ? 2.0 : 0.0,
+            ),
+          ),
+          child: Text(
+            '${widget.index + 1}',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: widget.selected
+                  ? const Color(0xFF0A0A0C)
+                  : (_focused ? Colors.white : const Color(0xBFFFFFFF)),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    if (widget.onMoveUp == null) return button;
+    return Focus(
+      skipTraversal: true,
+      onKeyEvent: (_, event) {
+        if (event is KeyDownEvent &&
+            event.logicalKey == LogicalKeyboardKey.arrowUp) {
+          widget.onMoveUp!();
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+      child: button,
     );
   }
 }

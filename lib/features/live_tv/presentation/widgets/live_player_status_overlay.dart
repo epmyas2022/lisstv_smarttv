@@ -11,10 +11,12 @@ class LivePlayerStatusOverlay extends StatelessWidget {
     required this.errorMessage,
     required this.onRetry,
     required this.onNextChannel,
+    this.activeSourceIndex = 0,
     this.retryFocusNode,
   });
 
   final LiveChannel channel;
+  final int activeSourceIndex;
   final bool isLoading;
   final String? errorMessage;
   final VoidCallback onRetry;
@@ -60,7 +62,9 @@ class LivePlayerStatusOverlay extends StatelessWidget {
                 const SizedBox(width: 10),
                 Flexible(
                   child: Text(
-                    'Sintonizando ${channel.name}',
+                    channel.effectiveSources.length > 1
+                        ? 'Sintonizando ${channel.name} · Señal ${activeSourceIndex + 1}'
+                        : 'Sintonizando ${channel.name}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
