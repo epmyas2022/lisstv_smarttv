@@ -23,6 +23,8 @@ class PlayerControlsOverlay extends StatefulWidget {
     required this.onBack,
     this.canOpenEpisodes = false,
     this.onOpenEpisodes,
+    this.canOpenProviders = false,
+    this.onOpenProviders,
     this.canSwitchFallback = false,
     this.onSwitchFallback,
     this.playButtonFocusNode,
@@ -45,6 +47,8 @@ class PlayerControlsOverlay extends StatefulWidget {
   final VoidCallback onBack;
   final bool canOpenEpisodes;
   final VoidCallback? onOpenEpisodes;
+  final bool canOpenProviders;
+  final VoidCallback? onOpenProviders;
   final bool canSwitchFallback;
   final VoidCallback? onSwitchFallback;
   final FocusNode? playButtonFocusNode;
@@ -209,6 +213,8 @@ class _PlayerControlsOverlayState extends State<PlayerControlsOverlay> {
                                       LogicalKeyboardKey.arrowRight &&
                                   !(widget.canOpenEpisodes &&
                                       widget.onOpenEpisodes != null) &&
+                                  !(widget.canOpenProviders &&
+                                      widget.onOpenProviders != null) &&
                                   !(widget.canSwitchFallback &&
                                       widget.onSwitchFallback != null) &&
                                   widget.onMoveRightToNextEpisode != null) {
@@ -237,6 +243,8 @@ class _PlayerControlsOverlayState extends State<PlayerControlsOverlay> {
                                 if (event is KeyDownEvent &&
                                     event.logicalKey ==
                                         LogicalKeyboardKey.arrowRight &&
+                                    !(widget.canOpenProviders &&
+                                        widget.onOpenProviders != null) &&
                                     !(widget.canSwitchFallback &&
                                         widget.onSwitchFallback != null) &&
                                     widget.onMoveRightToNextEpisode != null) {
@@ -249,6 +257,31 @@ class _PlayerControlsOverlayState extends State<PlayerControlsOverlay> {
                                 icon: Icons.video_library_rounded,
                                 label: 'Episodios',
                                 onSelect: widget.onOpenEpisodes!,
+                              ),
+                            ),
+                          ],
+                          if (widget.canOpenProviders &&
+                              widget.onOpenProviders != null) ...[
+                            const SizedBox(width: 12),
+                            Focus(
+                              canRequestFocus: false,
+                              skipTraversal: true,
+                              onKeyEvent: (_, event) {
+                                if (event is KeyDownEvent &&
+                                    event.logicalKey ==
+                                        LogicalKeyboardKey.arrowRight &&
+                                    !(widget.canSwitchFallback &&
+                                        widget.onSwitchFallback != null) &&
+                                    widget.onMoveRightToNextEpisode != null) {
+                                  widget.onMoveRightToNextEpisode!();
+                                  return KeyEventResult.handled;
+                                }
+                                return KeyEventResult.ignored;
+                              },
+                              child: PlayerControlButton(
+                                icon: Icons.layers_rounded,
+                                label: 'Cambiar fuente',
+                                onSelect: widget.onOpenProviders!,
                               ),
                             ),
                           ],

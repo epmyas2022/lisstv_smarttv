@@ -2,6 +2,8 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:lisstv_smarttv/app/theme/app_colors.dart';
 import 'package:lisstv_smarttv/core/widgets/focus/tv_focusable.dart';
+import 'package:lisstv_smarttv/features/player/domain/entities/alternate_provider.dart';
+import 'package:lisstv_smarttv/features/player/presentation/widgets/player_providers_drawer.dart';
 
 class PlayerErrorOverlay extends StatefulWidget {
   const PlayerErrorOverlay({
@@ -11,6 +13,13 @@ class PlayerErrorOverlay extends StatefulWidget {
     required this.onBack,
     this.retryFocusNode,
     this.backFocusNode,
+    this.alternatives = const [],
+    this.loadingAlternatives = false,
+    this.alternativesError,
+    this.resolvingProvider,
+    this.activeProvider,
+    this.itemErrors = const {},
+    this.onSelectAlternative,
   });
 
   final String message;
@@ -18,6 +27,13 @@ class PlayerErrorOverlay extends StatefulWidget {
   final VoidCallback onBack;
   final FocusNode? retryFocusNode;
   final FocusNode? backFocusNode;
+  final List<AlternateProviderItem> alternatives;
+  final bool loadingAlternatives;
+  final String? alternativesError;
+  final String? resolvingProvider;
+  final String? activeProvider;
+  final Map<String, String> itemErrors;
+  final ValueChanged<AlternateProviderItem>? onSelectAlternative;
 
   @override
   State<PlayerErrorOverlay> createState() => _PlayerErrorOverlayState();
@@ -26,6 +42,9 @@ class PlayerErrorOverlay extends StatefulWidget {
 class _PlayerErrorOverlayState extends State<PlayerErrorOverlay> {
   FocusNode? _ownedRetryNode;
   FocusNode? _ownedBackNode;
+  final FocusNode _firstAlternativeNode = FocusNode(
+    debugLabel: 'player_error_first_alt',
+  );
 
   FocusNode get _retryFocusNode =>
       widget.retryFocusNode ??
@@ -55,6 +74,7 @@ class _PlayerErrorOverlayState extends State<PlayerErrorOverlay> {
   void dispose() {
     _ownedRetryNode?.dispose();
     _ownedBackNode?.dispose();
+    _firstAlternativeNode.dispose();
     super.dispose();
   }
 
@@ -85,30 +105,44 @@ class _PlayerErrorOverlayState extends State<PlayerErrorOverlay> {
       return KeyEventResult.handled;
     }
 
+    if (key == LogicalKeyboardKey.arrowDown &&
+        widget.alternatives.isNotEmpty &&
+        widget.onSelectAlternative != null) {
+      if (_firstAlternativeNode.canRequestFocus) {
+        _firstAlternativeNode.requestFocus();
+        return KeyEventResult.handled;
+      }
+    }
+
     return KeyEventResult.ignored;
   }
 
   @override
   Widget build(BuildContext context) {
+    final showAlternativesSection = widget.onSelectAlternative != null &&
+        (widget.loadingAlternatives ||
+            widget.alternatives.isNotEmpty ||
+            widget.alternativesError != null);
+
     return Container(
       color: AppColors.background,
       alignment: Alignment.center,
-      padding: const EdgeInsets.all(40),
+      padding: const EdgeInsets.symmetric(horizontal: 40, vertical: 28),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           const Icon(
             Icons.play_disabled_rounded,
             color: AppColors.brand,
-            size: 64,
+            size: 56,
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
           Text(
             widget.message,
             textAlign: TextAlign.center,
             style: Theme.of(context).textTheme.titleLarge,
           ),
-          const SizedBox(height: 26),
+          const SizedBox(height: 22),
           Focus(
             canRequestFocus: false,
             skipTraversal: true,
@@ -159,6 +193,99 @@ class _PlayerErrorOverlayState extends State<PlayerErrorOverlay> {
               ],
             ),
           ),
+          if (showAlternativesSection) ...[
+            const SizedBox(height: 28),
+            Container(
+              width: double.infinity,
+              constraints: const BoxConstraints(maxWidth: 880),
+              padding: const EdgeInsets.only(top: 18),
+              decoration: const BoxDecoration(
+                border: Border(
+                  top: BorderSide(color: AppColors.surfaceBorder),
+                ),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    widget.loadingAlternatives
+                        ? 'Buscando en otros servidores...'
+                        : 'Probar en otro servidor',
+                    style: const TextStyle(
+                      color: AppColors.textSecondary,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  if (widget.loadingAlternatives)
+                    const SizedBox(
+                      height: 96,
+                      child: Center(
+                        child: SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2.5,
+                            color: AppColors.brand,
+                          ),
+                        ),
+                      ),
+                    )
+                  else if (widget.alternativesError != null)
+                    Text(
+                      widget.alternativesError!,
+                      style: const TextStyle(
+                        color: AppColors.textMuted,
+                        fontSize: 12,
+                      ),
+                    )
+                  else
+                    Focus(
+                      canRequestFocus: false,
+                      skipTraversal: true,
+                      onKeyEvent: (_, event) {
+                        if (event is KeyDownEvent &&
+                            event.logicalKey == LogicalKeyboardKey.arrowUp) {
+                          if (_retryFocusNode.canRequestFocus) {
+                            _retryFocusNode.requestFocus();
+                            return KeyEventResult.handled;
+                          }
+                        }
+                        return KeyEventResult.ignored;
+                      },
+                      child: SizedBox(
+                        height: 108,
+                        child: ListView.separated(
+                          scrollDirection: Axis.horizontal,
+                          shrinkWrap: true,
+                          itemCount: widget.alternatives.length,
+                          separatorBuilder: (_, _) =>
+                              const SizedBox(width: 14),
+                          itemBuilder: (context, index) {
+                            final item = widget.alternatives[index];
+                            return AlternateProviderCard(
+                              item: item,
+                              focusNode:
+                                  index == 0 ? _firstAlternativeNode : null,
+                              isResolving:
+                                  widget.resolvingProvider == item.provider,
+                              isActive:
+                                  widget.activeProvider == item.provider,
+                              disabled: widget.resolvingProvider != null &&
+                                  widget.resolvingProvider != item.provider,
+                              errorMessage: widget.itemErrors[item.provider],
+                              onSelect: () =>
+                                  widget.onSelectAlternative!(item),
+                            );
+                          },
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
         ],
       ),
     );

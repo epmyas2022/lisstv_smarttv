@@ -12,6 +12,7 @@ import 'package:lisstv_smarttv/features/detail/domain/entities/media_detail.dart
 import 'package:lisstv_smarttv/features/detail/presentation/controllers/detail_controller.dart';
 import 'package:lisstv_smarttv/features/home/presentation/controllers/continue_watching_controller.dart';
 import 'package:lisstv_smarttv/features/player/data/local_hls_prefetch_proxy.dart';
+import 'package:lisstv_smarttv/features/player/domain/entities/alternate_provider.dart';
 import 'package:lisstv_smarttv/features/player/domain/entities/playback_request.dart';
 import 'package:lisstv_smarttv/features/player/domain/entities/stream_source.dart';
 import 'package:lisstv_smarttv/features/player/presentation/controllers/buffer_cushion_policy.dart';
@@ -23,6 +24,7 @@ import 'package:lisstv_smarttv/features/player/presentation/widgets/next_episode
 import 'package:lisstv_smarttv/features/player/presentation/widgets/player_controls_overlay.dart';
 import 'package:lisstv_smarttv/features/player/presentation/widgets/player_episodes_drawer.dart';
 import 'package:lisstv_smarttv/features/player/presentation/widgets/player_error_overlay.dart';
+import 'package:lisstv_smarttv/features/player/presentation/widgets/player_providers_drawer.dart';
 import 'package:lisstv_smarttv/features/player/presentation/widgets/seek_feedback_badge.dart';
 import 'package:lisstv_smarttv/platform/tv_launcher/tv_launcher_providers.dart';
 import 'package:video_player/video_player.dart';
@@ -87,6 +89,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   MediaDetail? _cachedDetail;
   String? _cachedDetailBaseLink;
   bool _resumeAfterEpisodesDrawer = false;
+  bool _showProvidersDrawer = false;
+  bool _loadingAlternatives = false;
+  bool _hasSearchedAlternatives = false;
+  List<AlternateProviderItem> _alternatives = const [];
+  String? _alternativesError;
+  String? _resolvingAlternateProvider;
+  String? _activeAlternateProvider;
+  Map<String, String> _alternateItemErrors = const {};
+  bool _resumeAfterProvidersDrawer = false;
+  int _alternativesSearchGen = 0;
   final FocusNode _rootFocusNode = FocusNode(debugLabel: 'player_root');
   final FocusNode _playFocusNode = FocusNode(debugLabel: 'player_play_btn');
   final FocusNode _retryFocusNode = FocusNode(debugLabel: 'player_retry_btn');
@@ -150,6 +162,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       _autoPlayCancelled = false;
       _showEpisodesDrawer = false;
       _resumeAfterEpisodesDrawer = false;
+      _showProvidersDrawer = false;
+      _resumeAfterProvidersDrawer = false;
+      _loadingAlternatives = false;
+      _hasSearchedAlternatives = false;
+      _alternatives = const [];
+      _alternativesError = null;
+      _resolvingAlternateProvider = null;
+      _activeAlternateProvider = null;
+      _alternateItemErrors = const {};
     });
 
     try {
@@ -187,11 +208,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       if (mounted) {
         setState(() => _error = failure.message);
         _focusRetryButton();
+        unawaited(_loadAlternatives());
       }
     } catch (_) {
       if (mounted) {
         setState(() => _error = 'Error al iniciar la reproducción.');
         _focusRetryButton();
+        unawaited(_loadAlternatives());
       }
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -817,6 +840,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                 _error = 'Se interrumpió la reproducción del video.';
               });
               _focusRetryButton();
+              unawaited(_loadAlternatives());
             }
             return;
         }
@@ -1068,8 +1092,218 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         key == LogicalKeyboardKey.gameButtonA;
   }
 
+  (int? season, int? episode) _extractEpisodeCoords(PlaybackRequest req) {
+    int? parsePos(Object? raw) {
+      if (raw is int && raw > 0) return raw;
+      if (raw is num && raw > 0) return raw.toInt();
+      if (raw is String) {
+        final parsed = int.tryParse(raw.trim());
+        if (parsed != null && parsed > 0) return parsed;
+      }
+      return null;
+    }
+
+    final hashMatch = RegExp(r'#s(\d+)-e(\d+)', caseSensitive: false)
+        .firstMatch(req.normalizedLink);
+    final season = parsePos(req.context?['season']) ??
+        parsePos(hashMatch?.group(1));
+    final episode = parsePos(req.context?['episode']) ??
+        parsePos(hashMatch?.group(2));
+    return (season, episode);
+  }
+
+  Future<void> _loadAlternatives({bool force = false}) async {
+    final req = _activeRequest ?? widget.request;
+    final rawTitle = (req.title ?? '').trim();
+    if (rawTitle.isEmpty) return;
+    if (!force && (_loadingAlternatives || _hasSearchedAlternatives)) return;
+
+    final gen = ++_alternativesSearchGen;
+    setState(() {
+      _loadingAlternatives = true;
+      _alternativesError = null;
+    });
+
+    try {
+      final (season, episode) = _extractEpisodeCoords(req);
+      final isSeries = season != null ||
+          episode != null ||
+          req.normalizedLink.contains('/serie/');
+      final currentProvider = resolvePlaybackProvider(
+        primary: req.provider,
+        primaryContext: req.context,
+      );
+
+      final response = await ref.read(streamRepositoryProvider).findAlternatives(
+            title: rawTitle,
+            type: isSeries ? 'serie' : 'movie',
+            excludeProvider: currentProvider,
+            season: season,
+            episode: episode,
+          );
+      if (!mounted || gen != _alternativesSearchGen) return;
+      setState(() {
+        _alternatives = response.alternatives;
+        _hasSearchedAlternatives = true;
+        _loadingAlternatives = false;
+      });
+    } on AppFailure catch (failure) {
+      if (!mounted || gen != _alternativesSearchGen) return;
+      setState(() {
+        _alternativesError = failure.message;
+        _alternatives = const [];
+        _hasSearchedAlternatives = true;
+        _loadingAlternatives = false;
+      });
+    } catch (_) {
+      if (!mounted || gen != _alternativesSearchGen) return;
+      setState(() {
+        _alternativesError = 'No se pudieron consultar otros servidores.';
+        _alternatives = const [];
+        _hasSearchedAlternatives = true;
+        _loadingAlternatives = false;
+      });
+    }
+  }
+
+  void _openProvidersDrawer() {
+    if (_showProvidersDrawer) return;
+    final controller = _videoController;
+    final wasPlaying = controller?.value.isPlaying ?? false;
+    _hideTimer?.cancel();
+    if (wasPlaying) {
+      unawaited(controller?.pause());
+    }
+    setState(() {
+      _showProvidersDrawer = true;
+      _showControls = false;
+      _resumeAfterProvidersDrawer = wasPlaying;
+    });
+    if (!_hasSearchedAlternatives && !_loadingAlternatives) {
+      unawaited(_loadAlternatives());
+    }
+  }
+
+  void _closeProvidersDrawer() {
+    if (!_showProvidersDrawer) return;
+    final shouldResume = _resumeAfterProvidersDrawer;
+    setState(() {
+      _showProvidersDrawer = false;
+      _resumeAfterProvidersDrawer = false;
+    });
+    if (shouldResume &&
+        !_userPaused &&
+        _error == null &&
+        (_videoController?.value.isInitialized ?? false)) {
+      unawaited(_videoController?.play());
+      _hideControls();
+    } else if (_error == null) {
+      _revealControls(requestPlayFocus: true);
+    }
+  }
+
+  Future<void> _selectAlternateProvider(AlternateProviderItem item) async {
+    if (_resolvingAlternateProvider != null) return;
+    final baseReq = _activeRequest ?? widget.request;
+    final (season, episode) = _extractEpisodeCoords(baseReq);
+    final isSeries = season != null && episode != null;
+
+    final controller = _videoController;
+    final currentPos = (controller?.value.isInitialized ?? false)
+        ? controller!.value.position.inMilliseconds / 1000.0
+        : (_recoveryPolicy.lastKnownPositionSeconds > 0
+            ? _recoveryPolicy.lastKnownPositionSeconds
+            : baseReq.startTime);
+
+    final nextErrors = Map<String, String>.from(_alternateItemErrors)
+      ..remove(item.provider);
+    setState(() {
+      _resolvingAlternateProvider = item.provider;
+      _alternateItemErrors = nextErrors;
+    });
+
+    try {
+      final altRequest = PlaybackRequest(
+        link: item.link,
+        title: baseReq.title,
+        image: baseReq.image,
+        backgroundImage: baseReq.backgroundImage,
+        provider: item.provider,
+        context: item.context,
+        startTime: currentPos,
+      );
+
+      final source = await ref.read(streamRepositoryProvider).resolveStream(
+            altRequest,
+            resolveEpisodeFromDetail: isSeries,
+            season: season,
+            episode: episode,
+          );
+      if (!mounted) return;
+
+      final primary = source.primaryUrl;
+      final fallback = source.resolvedFallbackUrl;
+      final chosenUrl = primary ?? fallback;
+      if (chosenUrl == null) {
+        setState(() {
+          _resolvingAlternateProvider = null;
+          _alternateItemErrors = {
+            ..._alternateItemErrors,
+            item.provider: 'No disponible en este servidor',
+          };
+        });
+        return;
+      }
+
+      _streamSource = source;
+      _recoveryPolicy.reset(initialPositionSeconds: currentPos);
+      _bufferPolicy.reset();
+      setState(() {
+        _resolvingAlternateProvider = null;
+        _activeAlternateProvider = item.provider;
+        _usingFallback = primary == null;
+        _error = null;
+        _showProvidersDrawer = false;
+        _resumeAfterProvidersDrawer = false;
+        _loading = true;
+      });
+
+      await _initVideo(
+        chosenUrl,
+        source.effectiveHeaders,
+        startSeconds: currentPos,
+      );
+      if (mounted) {
+        setState(() => _loading = false);
+      }
+    } on AppFailure catch (failure) {
+      if (!mounted) return;
+      final friendly = failure is NotFoundFailure
+          ? failure.message
+          : 'No disponible en este servidor';
+      setState(() {
+        _resolvingAlternateProvider = null;
+        _loading = false;
+        _alternateItemErrors = {
+          ..._alternateItemErrors,
+          item.provider: friendly,
+        };
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _resolvingAlternateProvider = null;
+        _loading = false;
+        _alternateItemErrors = {
+          ..._alternateItemErrors,
+          item.provider: 'No disponible en este servidor',
+        };
+      });
+    }
+  }
+
   KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
-    if (_showEpisodesDrawer) {
+    if (_showEpisodesDrawer || _showProvidersDrawer) {
       return KeyEventResult.ignored;
     }
     if (_error != null) {
@@ -1205,7 +1439,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
-        if (_showEpisodesDrawer) {
+        if (_showProvidersDrawer) {
+          _closeProvidersDrawer();
+        } else if (_showEpisodesDrawer) {
           _closeEpisodesDrawer();
         } else if (_autoPlayCountdown != null) {
           _cancelAutoPlay();
@@ -1228,6 +1464,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                 PlayerErrorOverlay(
                   message: _error!,
                   retryFocusNode: _retryFocusNode,
+                  alternatives: _alternatives,
+                  loadingAlternatives: _loadingAlternatives,
+                  alternativesError: _alternativesError,
+                  resolvingProvider: _resolvingAlternateProvider,
+                  activeProvider: _activeAlternateProvider,
+                  itemErrors: _alternateItemErrors,
+                  onSelectAlternative: _selectAlternateProvider,
                   onRetry: () {
                     final base = _activeRequest ?? widget.request;
                     final resumeAt =
@@ -1311,7 +1554,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
               if (!_loading &&
                   _error == null &&
                   initialized &&
-                  !_showEpisodesDrawer)
+                  !_showEpisodesDrawer &&
+                  !_showProvidersDrawer)
                 FocusTraversalGroup(
                   policy: ReadingOrderTraversalPolicy(),
                   child: PlayerControlsOverlay(
@@ -1331,6 +1575,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                     onBack: _exitPlayer,
                     canOpenEpisodes: _isSeries,
                     onOpenEpisodes: _openEpisodesDrawer,
+                    canOpenProviders:
+                        ((_activeRequest ?? widget.request).title ?? '')
+                            .trim()
+                            .isNotEmpty,
+                    onOpenProviders: _openProvidersDrawer,
                     canSwitchFallback: canSwitchFallback,
                     onSwitchFallback: _switchToFallback,
                     playButtonFocusNode: _playFocusNode,
@@ -1344,7 +1593,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                         : null,
                   ),
                 ),
-              if (showNextBanner && !_showEpisodesDrawer)
+              if (showNextBanner &&
+                  !_showEpisodesDrawer &&
+                  !_showProvidersDrawer)
                 Positioned(
                   right: AppConfig.tvOverscanHorizontal,
                   bottom: 130,
@@ -1385,6 +1636,20 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                         .first;
                     unawaited(_loadEpisodesForDrawer(baseLink));
                   },
+                ),
+              if (_showProvidersDrawer)
+                PlayerProvidersDrawer(
+                  contentTitle:
+                      (_activeRequest ?? widget.request).title ?? '',
+                  alternatives: _alternatives,
+                  loading: _loadingAlternatives,
+                  error: _alternativesError,
+                  resolvingProvider: _resolvingAlternateProvider,
+                  activeProvider: _activeAlternateProvider,
+                  itemErrors: _alternateItemErrors,
+                  onSelect: _selectAlternateProvider,
+                  onClose: _closeProvidersDrawer,
+                  onRetry: () => unawaited(_loadAlternatives(force: true)),
                 ),
             ],
           ),
