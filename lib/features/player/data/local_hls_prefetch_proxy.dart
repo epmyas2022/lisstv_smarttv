@@ -537,25 +537,23 @@ class LocalHlsPrefetchProxy {
         final upstreamRes =
             await upstreamReq.close().timeout(responseHeaderTimeout);
         if (upstreamRes.statusCode >= 200 && upstreamRes.statusCode < 300) {
-          request.response.statusCode = HttpStatus.ok;
-          request.response.bufferOutput = false;
-          request.response.headers.set(
-            HttpHeaders.contentTypeHeader,
-            _resolveSegmentContentType(upstreamRes.headers.contentType),
+          final contentType =
+              _resolveSegmentContentType(upstreamRes.headers.contentType);
+          final downstream = await _DirectSocketResponse.open(
+            request.response,
+            contentType: contentType,
+            contentLength: upstreamRes.contentLength,
           );
-          request.response.headers.set(
-            HttpHeaders.acceptRangesHeader,
-            'none',
-          );
-          if (upstreamRes.contentLength >= 0) {
-            request.response.headers.contentLength = upstreamRes.contentLength;
-          }
+          if (downstream == null) return;
 
           final completer = Completer<void>();
           Timer? readTimeout;
           late final StreamSubscription<List<int>> sub;
+          var receivedBytes = 0;
+          var streamFailed = false;
 
-          void finish() {
+          void finish({bool failed = false}) {
+            if (failed) streamFailed = true;
             readTimeout?.cancel();
             if (!completer.isCompleted) {
               completer.complete();
@@ -566,7 +564,7 @@ class LocalHlsPrefetchProxy {
             readTimeout?.cancel();
             readTimeout = Timer(chunkStallTimeout, () {
               unawaited(sub.cancel());
-              finish();
+              finish(failed: true);
             });
           }
 
@@ -574,28 +572,31 @@ class LocalHlsPrefetchProxy {
             (chunk) {
               if (_disposed) {
                 unawaited(sub.cancel());
-                finish();
+                finish(failed: true);
                 return;
               }
-              try {
-                request.response.add(chunk);
-              } catch (_) {
+              receivedBytes += chunk.length;
+              if (!downstream.addChunk(chunk)) {
                 unawaited(sub.cancel());
-                finish();
+                finish(failed: true);
                 return;
               }
               resetTimeout();
             },
-            onDone: finish,
-            onError: (_) => finish(),
+            onDone: () => finish(
+              failed: !_hasCompleteBody(upstreamRes, receivedBytes),
+            ),
+            onError: (_) => finish(failed: true),
             cancelOnError: true,
           );
 
           resetTimeout();
           await completer.future;
-          try {
-            await request.response.close();
-          } catch (_) {}
+          if (streamFailed) {
+            downstream.abort();
+          } else {
+            await downstream.closeCleanly();
+          }
           return;
         }
 
@@ -1185,9 +1186,14 @@ class LocalHlsPrefetchProxy {
         onChunk?.call(chunk);
         resetTimeout();
       },
-      onDone: () => finish(
-        (_disposed || (token?.isAborted ?? false)) ? null : builder.takeBytes(),
-      ),
+      onDone: () {
+        if (_disposed || (token?.isAborted ?? false)) {
+          finish(null);
+          return;
+        }
+        final bytes = builder.takeBytes();
+        finish(_hasCompleteBody(res, bytes.length) ? bytes : null);
+      },
       onError: (_) => finish(null),
       cancelOnError: true,
     );
@@ -1308,6 +1314,7 @@ class _InFlightPrefetch {
   int _contentLength = -1;
   final List<List<int>> _chunks = [];
   bool _done = false;
+  bool _failed = false;
   void Function(List<int> chunk)? _onChunk;
   void Function()? _onFinish;
 
@@ -1316,6 +1323,7 @@ class _InFlightPrefetch {
     _chunks.clear();
     _contentLength = -1;
     _done = false;
+    _failed = false;
     if (headersReady.isCompleted) {
       headersReady = Completer<bool>();
     }
@@ -1346,6 +1354,7 @@ class _InFlightPrefetch {
 
   void finishFailure() {
     _done = true;
+    _failed = true;
     if (!headersReady.isCompleted) {
       headersReady.complete(false);
     }
@@ -1355,35 +1364,34 @@ class _InFlightPrefetch {
   }
 
   Future<void> pipeTo(HttpResponse response) async {
-    response.statusCode = HttpStatus.ok;
-    response.bufferOutput = false;
-    response.headers.set(HttpHeaders.contentTypeHeader, _contentType);
-    response.headers.set(HttpHeaders.acceptRangesHeader, 'none');
-    if (_contentLength >= 0) {
-      response.headers.contentLength = _contentLength;
-    }
+    final downstream = await _DirectSocketResponse.open(
+      response,
+      contentType: _contentType,
+      contentLength: _contentLength,
+    );
+    if (downstream == null) return;
 
     for (final chunk in List<List<int>>.from(_chunks)) {
-      try {
-        response.add(chunk);
-      } catch (_) {
+      if (!downstream.addChunk(chunk)) {
+        downstream.abort();
         return;
       }
     }
 
     if (_done) {
-      try {
-        await response.close();
-      } catch (_) {}
+      if (_failed) {
+        downstream.abort();
+      } else {
+        await downstream.closeCleanly();
+      }
       return;
     }
 
     final doneCompleter = Completer<void>();
     _onChunk = (chunk) {
-      try {
-        response.add(chunk);
-      } catch (_) {
+      if (!downstream.addChunk(chunk)) {
         _onChunk = null;
+        downstream.abort();
         if (!doneCompleter.isCompleted) doneCompleter.complete();
       }
     };
@@ -1392,8 +1400,93 @@ class _InFlightPrefetch {
     };
 
     await doneCompleter.future;
-    try {
-      await response.close();
-    } catch (_) {}
+    if (_failed) {
+      downstream.abort();
+    } else {
+      await downstream.closeCleanly();
+    }
   }
+}
+
+class _DirectSocketResponse {
+  _DirectSocketResponse._(this._socket, this._chunked);
+
+  final Socket _socket;
+  final bool _chunked;
+  bool _closed = false;
+
+  static Future<_DirectSocketResponse?> open(
+    HttpResponse response, {
+    required String contentType,
+    required int contentLength,
+  }) async {
+    try {
+      final socket = await response.detachSocket(writeHeaders: false);
+      final chunked = contentLength < 0;
+      final headerBuf = StringBuffer()
+        ..write('HTTP/1.1 200 OK\r\n')
+        ..write('Content-Type: $contentType\r\n')
+        ..write('Accept-Ranges: none\r\n')
+        ..write('Cache-Control: no-store\r\n');
+      if (chunked) {
+        headerBuf.write('Transfer-Encoding: chunked\r\n');
+      } else {
+        headerBuf.write('Content-Length: $contentLength\r\n');
+      }
+      headerBuf.write('Connection: close\r\n\r\n');
+      socket.add(ascii.encode(headerBuf.toString()));
+      return _DirectSocketResponse._(socket, chunked);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  bool addChunk(List<int> chunk) {
+    if (_closed) return false;
+    if (chunk.isEmpty) return true;
+    try {
+      if (_chunked) {
+        _socket.add(ascii.encode('${chunk.length.toRadixString(16)}\r\n'));
+        _socket.add(chunk);
+        _socket.add(const <int>[13, 10]);
+      } else {
+        _socket.add(chunk);
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> closeCleanly() async {
+    if (_closed) return;
+    _closed = true;
+    try {
+      if (_chunked) {
+        _socket.add(const <int>[48, 13, 10, 13, 10]);
+      }
+      await _socket.flush();
+      await _socket.close();
+    } catch (_) {
+      _socket.destroy();
+    }
+  }
+
+  void abort() {
+    if (_closed) return;
+    _closed = true;
+    _socket.destroy();
+  }
+}
+
+bool _hasCompleteBody(HttpClientResponse res, int receivedBytes) {
+  if (receivedBytes <= 0) return false;
+  final encoding = res.headers.value(HttpHeaders.contentEncodingHeader)?.trim().toLowerCase();
+  if (encoding != null && encoding.isNotEmpty && encoding != 'identity') {
+    return true;
+  }
+  if (res.contentLength > 0 && receivedBytes != res.contentLength) {
+    return false;
+  }
+  return true;
 }
