@@ -318,9 +318,9 @@ class _PlayerProvidersDrawerState extends State<PlayerProvidersDrawer> {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 18),
+                  const SizedBox(height: 12),
                   SizedBox(
-                    height: 112,
+                    height: 132,
                     child: _buildBody(context),
                   ),
                 ],
@@ -390,6 +390,7 @@ class _PlayerProvidersDrawerState extends State<PlayerProvidersDrawer> {
       onKeyEvent: _handleCardsKey,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
         itemCount: widget.alternatives.length,
         separatorBuilder: (_, _) => const SizedBox(width: 14),
         itemBuilder: (context, index) {
