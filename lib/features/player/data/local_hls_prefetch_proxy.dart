@@ -402,7 +402,10 @@ class LocalHlsPrefetchProxy {
     request.response.write(body);
   }
 
-  Future<String?> _ensureVariantLoaded(int variantIdx) {
+  Future<String?> _ensureVariantLoaded(
+    int variantIdx, {
+    bool prefetch = true,
+  }) {
     final cached = _variantPlaylists[variantIdx];
     if (cached != null) return Future.value(cached);
 
@@ -424,7 +427,9 @@ class LocalHlsPrefetchProxy {
       );
       if ((_variantSegments[variantIdx] ?? const []).isEmpty) return null;
       _variantPlaylists[variantIdx] = rewritten;
-      _prefetchUpcoming(variantIdx, -1);
+      if (prefetch) {
+        _prefetchUpcoming(variantIdx, -1);
+      }
       return rewritten;
     }();
 
@@ -499,7 +504,7 @@ class LocalHlsPrefetchProxy {
     _activeOnMissStreams++;
     _prefetchUpcoming(variantIdx, segIdx);
     try {
-      await _streamSegmentOnMiss(request, segmentUri);
+      await _streamSegmentOnMiss(request, variantIdx, segIdx, segmentUri);
     } finally {
       _activeOnMissStreams--;
       if (_activeOnMissStreams < 0) _activeOnMissStreams = 0;
@@ -509,15 +514,53 @@ class LocalHlsPrefetchProxy {
 
   Future<void> _streamSegmentOnMiss(
     HttpRequest request,
+    int variantIdx,
+    int segIdx,
+    Uri segmentUri,
+  ) async {
+    final primaryStreamed = await _tryStreamSingleUri(request, segmentUri);
+    if (primaryStreamed || _disposed) {
+      return;
+    }
+
+    // Primary segment failed (404 / hollow disguised PNG / upstream error).
+    // Try aligned lower-quality variants before failing with 502.
+    final fallback = await _fetchFromLowerVariants(
+      variantIdx,
+      segIdx,
+      maxAttempts: maxFetchAttempts > 2 ? 2 : maxFetchAttempts,
+    );
+    if (fallback != null && !_disposed) {
+      request.response.statusCode = HttpStatus.ok;
+      request.response.headers.set(
+        HttpHeaders.contentTypeHeader,
+        fallback.contentType,
+      );
+      request.response.headers.set(HttpHeaders.acceptRangesHeader, 'none');
+      request.response.headers.contentLength = fallback.bytes.length;
+      request.response.add(fallback.bytes);
+      try {
+        await request.response.close();
+      } catch (_) {}
+      return;
+    }
+
+    request.response.statusCode =
+        _disposed ? HttpStatus.serviceUnavailable : HttpStatus.badGateway;
+    try {
+      await request.response.close();
+    } catch (_) {}
+  }
+
+  Future<bool> _tryStreamSingleUri(
+    HttpRequest request,
     Uri segmentUri,
   ) async {
     final attempts = maxFetchAttempts < 1 ? 1 : maxFetchAttempts;
     for (var attempt = 1; attempt <= attempts; attempt++) {
       final client = _httpClient;
       if (client == null || _disposed) {
-        request.response.statusCode = HttpStatus.serviceUnavailable;
-        await request.response.close();
-        return;
+        return false;
       }
 
       HttpClientRequest? upstreamReq;
@@ -526,9 +569,7 @@ class LocalHlsPrefetchProxy {
             await client.getUrl(segmentUri).timeout(connectionTimeout);
         if (_disposed) {
           upstreamReq.abort();
-          request.response.statusCode = HttpStatus.serviceUnavailable;
-          await request.response.close();
-          return;
+          return false;
         }
         _headers.forEach((key, value) {
           upstreamReq!.headers.set(key, value);
@@ -537,6 +578,19 @@ class LocalHlsPrefetchProxy {
         final upstreamRes =
             await upstreamReq.close().timeout(responseHeaderTimeout);
         if (upstreamRes.statusCode >= 200 && upstreamRes.statusCode < 300) {
+          final rawMime =
+              upstreamRes.headers.contentType?.mimeType.trim().toLowerCase() ??
+                  '';
+          final isHollowImageHeader = rawMime.startsWith('image/') &&
+              upstreamRes.contentLength > 0 &&
+              upstreamRes.contentLength < 188;
+          if (isHollowImageHeader) {
+            try {
+              await upstreamRes.drain<void>();
+            } catch (_) {}
+            return false;
+          }
+
           final contentType =
               _resolveSegmentContentType(upstreamRes.headers.contentType);
           final downstream = await _DirectSocketResponse.open(
@@ -544,7 +598,7 @@ class LocalHlsPrefetchProxy {
             contentType: contentType,
             contentLength: upstreamRes.contentLength,
           );
-          if (downstream == null) return;
+          if (downstream == null) return true;
 
           final completer = Completer<void>();
           Timer? readTimeout;
@@ -597,7 +651,7 @@ class LocalHlsPrefetchProxy {
           } else {
             await downstream.closeCleanly();
           }
-          return;
+          return true;
         }
 
         final status = upstreamRes.statusCode;
@@ -605,7 +659,7 @@ class LocalHlsPrefetchProxy {
           await upstreamRes.drain<void>();
         } catch (_) {}
         if (status == HttpStatus.notFound || status == HttpStatus.gone) {
-          break;
+          return false;
         }
       } catch (_) {
         try {
@@ -621,11 +675,7 @@ class LocalHlsPrefetchProxy {
       await Future<void>.delayed(Duration(milliseconds: delayMs));
     }
 
-    request.response.statusCode =
-        _disposed ? HttpStatus.serviceUnavailable : HttpStatus.badGateway;
-    try {
-      await request.response.close();
-    } catch (_) {}
+    return false;
   }
 
   void _abortStalePrefetches(int variantIdx, int activeSegIdx) {
@@ -705,7 +755,9 @@ class LocalHlsPrefetchProxy {
       final inFlight = _InFlightPrefetch(token: token);
       _inFlight[key] = inFlight;
       unawaited(
-        _fetchResource(
+        _fetchSegmentWithVariantFallback(
+          key.variantIdx,
+          key.segmentIdx,
           segments[key.segmentIdx],
           maxAttempts: maxFetchAttempts > 2 ? 2 : maxFetchAttempts,
           token: token,
@@ -1048,10 +1100,77 @@ class LocalHlsPrefetchProxy {
     if (mime.isEmpty ||
         mime == 'application/octet-stream' ||
         mime == 'binary/octet-stream' ||
-        mime == 'text/plain') {
+        mime == 'text/plain' ||
+        mime.startsWith('image/')) {
       return 'video/mp2t';
     }
     return mime;
+  }
+
+  Future<_CachedSegment?> _fetchSegmentWithVariantFallback(
+    int variantIdx,
+    int segIdx,
+    Uri primaryUri, {
+    int maxAttempts = 2,
+    _PrefetchToken? token,
+    _InFlightPrefetch? inFlight,
+  }) async {
+    final primary = await _fetchResource(
+      primaryUri,
+      maxAttempts: maxAttempts,
+      token: token,
+      inFlight: inFlight,
+      validateDisguisedImage: true,
+    );
+    if (primary != null) return primary;
+    if (_disposed || (token?.isAborted ?? false)) return null;
+    if (inFlight != null && inFlight.wasConsumed) return null;
+
+    return _fetchFromLowerVariants(
+      variantIdx,
+      segIdx,
+      maxAttempts: maxAttempts,
+      token: token,
+      inFlight: inFlight,
+    );
+  }
+
+  Future<_CachedSegment?> _fetchFromLowerVariants(
+    int variantIdx,
+    int segIdx, {
+    int maxAttempts = 2,
+    _PrefetchToken? token,
+    _InFlightPrefetch? inFlight,
+  }) async {
+    final primarySegments = _variantSegments[variantIdx];
+    if (primarySegments == null) return null;
+
+    for (var altIdx = variantIdx + 1; altIdx < _variantUris.length; altIdx++) {
+      if (_disposed || (token?.isAborted ?? false)) return null;
+      await _ensureVariantLoaded(altIdx, prefetch: false);
+      if (_disposed || (token?.isAborted ?? false)) return null;
+
+      final altSegments = _variantSegments[altIdx];
+      if (altSegments == null ||
+          altSegments.length != primarySegments.length ||
+          segIdx < 0 ||
+          segIdx >= altSegments.length) {
+        continue;
+      }
+
+      inFlight?.resetForRetry();
+      final candidate = await _fetchResource(
+        altSegments[segIdx],
+        maxAttempts: maxAttempts,
+        token: token,
+        inFlight: inFlight,
+        validateDisguisedImage: true,
+      );
+      if (candidate != null) return candidate;
+      if (inFlight != null && inFlight.wasConsumed) return null;
+    }
+
+    return null;
   }
 
   Future<Uint8List?> _fetchBytes(
@@ -1072,6 +1191,7 @@ class LocalHlsPrefetchProxy {
     int maxAttempts = 4,
     _PrefetchToken? token,
     _InFlightPrefetch? inFlight,
+    bool validateDisguisedImage = false,
   }) async {
     final attempts = maxAttempts < 1 ? 1 : maxAttempts;
     for (var attempt = 1; attempt <= attempts; attempt++) {
@@ -1095,15 +1215,46 @@ class LocalHlsPrefetchProxy {
 
         final res = await req.close().timeout(responseHeaderTimeout);
         if (res.statusCode >= 200 && res.statusCode < 300) {
+          final rawMime =
+              res.headers.contentType?.mimeType.trim().toLowerCase() ?? '';
+          if (validateDisguisedImage &&
+              rawMime.startsWith('image/') &&
+              res.contentLength > 0 &&
+              res.contentLength < 188) {
+            try {
+              await res.drain<void>();
+            } catch (_) {}
+            token?.detach(req);
+            return null;
+          }
+
           final contentType = _resolveSegmentContentType(res.headers.contentType);
-          inFlight?.onHeaders(contentType, res.contentLength);
+          final shouldDeferInFlightPipe =
+              validateDisguisedImage && rawMime.startsWith('image/');
+          if (!shouldDeferInFlightPipe) {
+            inFlight?.onHeaders(contentType, res.contentLength);
+          }
           final data = await _readResponseBytes(
             res,
             token: token,
-            onChunk: inFlight?.addChunk,
+            onChunk: shouldDeferInFlightPipe ? null : inFlight?.addChunk,
           );
           token?.detach(req);
           if (data != null) {
+            if (validateDisguisedImage) {
+              final normalized = _normalizeSegmentBytes(data);
+              if (normalized == null) {
+                return null;
+              }
+              if (shouldDeferInFlightPipe && inFlight != null) {
+                inFlight.onHeaders(contentType, normalized.length);
+                inFlight.addChunk(normalized);
+              }
+              return _CachedSegment(
+                bytes: normalized,
+                contentType: contentType,
+              );
+            }
             return _CachedSegment(bytes: data, contentType: contentType);
           }
           try {
@@ -1477,6 +1628,57 @@ class _DirectSocketResponse {
     _closed = true;
     _socket.destroy();
   }
+}
+
+bool _hasImageHeader(Uint8List bytes) {
+  if (bytes.length >= 8 &&
+      bytes[0] == 0x89 &&
+      bytes[1] == 0x50 &&
+      bytes[2] == 0x4E &&
+      bytes[3] == 0x47 &&
+      bytes[4] == 0x0D &&
+      bytes[5] == 0x0A &&
+      bytes[6] == 0x1A &&
+      bytes[7] == 0x0A) {
+    return true;
+  }
+  if (bytes.length >= 3 &&
+      bytes[0] == 0xFF &&
+      bytes[1] == 0xD8 &&
+      bytes[2] == 0xFF) {
+    return true;
+  }
+  if (bytes.length >= 4 &&
+      bytes[0] == 0x47 &&
+      bytes[1] == 0x49 &&
+      bytes[2] == 0x46 &&
+      bytes[3] == 0x38) {
+    return true;
+  }
+  return false;
+}
+
+int _findMpegTsSyncOffset(Uint8List bytes) {
+  const packetSize = 188;
+  if (bytes.length < packetSize * 3) return -1;
+  final maxScan = bytes.length - packetSize * 2;
+  final limit = maxScan < 4096 ? maxScan : 4096;
+  for (var i = 0; i < limit; i++) {
+    if (bytes[i] == 0x47 &&
+        bytes[i + packetSize] == 0x47 &&
+        bytes[i + packetSize * 2] == 0x47) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+Uint8List? _normalizeSegmentBytes(Uint8List bytes) {
+  if (!_hasImageHeader(bytes)) return bytes;
+  final tsOffset = _findMpegTsSyncOffset(bytes);
+  if (tsOffset < 0) return null;
+  if (tsOffset == 0) return bytes;
+  return Uint8List.sublistView(bytes, tsOffset);
 }
 
 bool _hasCompleteBody(HttpClientResponse res, int receivedBytes) {

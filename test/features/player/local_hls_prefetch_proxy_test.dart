@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lisstv_smarttv/features/player/data/local_hls_prefetch_proxy.dart';
@@ -1716,5 +1717,145 @@ video.m3u8
     }
     expect(threw, isTrue);
     expect(proxy.cachedBytes, 0);
+  });
+
+  test('falls back to lower quality variant when primary segment is a 70-byte hollow PNG or 404', () async {
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => upstream.close(force: true));
+
+    // Minimal 70-byte fake PNG header with NO MPEG-TS payload behind it
+    final hollowPng = Uint8List.fromList([
+      0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+      ...List<int>.filled(62, 0x00),
+    ]);
+
+    // Valid MPEG-TS bytes (4 x 188-byte packets starting with 0x47) disguised with 70-byte PNG prefix
+    final validTsPayload = Uint8List(188 * 4);
+    for (var p = 0; p < 4; p++) {
+      validTsPayload[p * 188] = 0x47;
+      validTsPayload[p * 188 + 1] = p + 1;
+    }
+    final validDisguisedPng = Uint8List.fromList([...hollowPng, ...validTsPayload]);
+
+    upstream.listen((req) async {
+      final path = req.uri.path;
+      if (path == '/master.m3u8') {
+        req.response.write('''
+#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1920x1080
+/1080p.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=1500000,RESOLUTION=1280x720
+/720p.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=700000,RESOLUTION=852x480
+/480p.m3u8
+''');
+      } else if (path == '/1080p.m3u8') {
+        req.response.write('''
+#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:10
+#EXTINF:10.010,
+/1080/seg0.png
+#EXTINF:10.010,
+/1080/seg1.png
+#EXTINF:10.010,
+/1080/seg2.png
+#EXT-X-ENDLIST
+''');
+      } else if (path == '/720p.m3u8') {
+        req.response.write('''
+#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:10
+#EXTINF:10.010,
+/720/seg0.png
+#EXTINF:10.010,
+/720/seg1.png
+#EXTINF:10.010,
+/720/seg2.png
+#EXT-X-ENDLIST
+''');
+      } else if (path == '/480p.m3u8') {
+        req.response.write('''
+#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:10
+#EXTINF:10.010,
+/480/seg0.png
+#EXTINF:10.010,
+/480/seg1.png
+#EXTINF:10.010,
+/480/seg2.png
+#EXT-X-ENDLIST
+''');
+      } else if (path == '/1080/seg0.png') {
+        // Hollow 70-byte PNG (no video)
+        req.response.headers.set(HttpHeaders.contentTypeHeader, 'image/png');
+        req.response.headers.contentLength = hollowPng.length;
+        req.response.add(hollowPng);
+      } else if (path == '/720/seg0.png') {
+        // Healthy 720p disguised segment
+        req.response.headers.set(HttpHeaders.contentTypeHeader, 'image/png');
+        req.response.headers.contentLength = validDisguisedPng.length;
+        req.response.add(validDisguisedPng);
+      } else if (path == '/1080/seg1.png' || path == '/720/seg1.png') {
+        // Both 1080p and 720p are 404 -> must fall back to 480p!
+        req.response.statusCode = HttpStatus.notFound;
+      } else if (path == '/480/seg1.png') {
+        req.response.headers.set(HttpHeaders.contentTypeHeader, 'image/png');
+        req.response.headers.contentLength = validDisguisedPng.length;
+        req.response.add(validDisguisedPng);
+      } else if (path == '/1080/seg2.png') {
+        // Healthy 1080p segment
+        req.response.headers.set(HttpHeaders.contentTypeHeader, 'image/png');
+        req.response.headers.contentLength = validDisguisedPng.length;
+        req.response.add(validDisguisedPng);
+      } else {
+        req.response.statusCode = HttpStatus.notFound;
+      }
+      await req.response.close();
+    });
+
+    final proxy = LocalHlsPrefetchProxy(
+      prefetchAhead: 3,
+      maxFetchAttempts: 2,
+      retryBaseDelay: const Duration(milliseconds: 10),
+    );
+    addTearDown(proxy.dispose);
+
+    final localUri = await proxy.start(
+      manifestUri: Uri.parse('http://127.0.0.1:${upstream.port}/master.m3u8'),
+    );
+    expect(localUri, isNotNull);
+
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+
+    // Load v=0 (1080p)
+    final (plStatus, _) = await _getText(
+      client,
+      Uri.parse('http://127.0.0.1:${proxy.port}/variant?v=0'),
+    );
+    expect(plStatus, HttpStatus.ok);
+
+    await Future<void>.delayed(const Duration(milliseconds: 180));
+
+    // seg0 (hollow PNG in 1080p) -> recovered from 720p, stripped to pure TS, MIME video/mp2t
+    final req0 = await client.getUrl(Uri.parse('http://127.0.0.1:${proxy.port}/seg/0/0.ts'));
+    final res0 = await req0.close();
+    final bytes0 = await res0.fold<List<int>>(<int>[], (a, b) => a..addAll(b));
+    expect(res0.statusCode, HttpStatus.ok);
+    expect(res0.headers.contentType?.mimeType, 'video/mp2t');
+    expect(bytes0.length, validTsPayload.length);
+    expect(bytes0[0], 0x47);
+
+    // seg1 (404 in 1080p & 720p) -> recovered from 480p
+    final req1 = await client.getUrl(Uri.parse('http://127.0.0.1:${proxy.port}/seg/0/1.ts'));
+    final res1 = await req1.close();
+    final bytes1 = await res1.fold<List<int>>(<int>[], (a, b) => a..addAll(b));
+    expect(res1.statusCode, HttpStatus.ok);
+    expect(res1.headers.contentType?.mimeType, 'video/mp2t');
+    expect(bytes1.length, validTsPayload.length);
+    expect(bytes1[0], 0x47);
   });
 }
