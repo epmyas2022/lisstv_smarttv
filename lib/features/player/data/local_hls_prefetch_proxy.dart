@@ -18,6 +18,7 @@ class LocalHlsPrefetchProxy {
     this.responseHeaderTimeout = const Duration(seconds: 6),
     this.chunkStallTimeout = const Duration(seconds: 5),
     this.onUnrecoverableSegment,
+    this.onSegmentServed,
   }) {
     _effectiveConcurrency = _maxAllowedConcurrency;
   }
@@ -39,6 +40,7 @@ class LocalHlsPrefetchProxy {
     double startSec,
     double durationSec,
   )? onUnrecoverableSegment;
+  final void Function(int variantIdx, int segmentIdx)? onSegmentServed;
 
   HttpServer? _server;
   HttpClient? _httpClient;
@@ -521,6 +523,9 @@ class LocalHlsPrefetchProxy {
     request.response.headers.contentLength = segment.bytes.length;
     request.response.add(segment.bytes);
     await request.response.close();
+    try {
+      onSegmentServed?.call(variantIdx, segIdx);
+    } catch (_) {}
   }
 
   Future<void> _runOnMissStream(
@@ -548,6 +553,11 @@ class LocalHlsPrefetchProxy {
   ) async {
     final primaryStreamed = await _tryStreamSingleUri(request, segmentUri);
     if (primaryStreamed || _disposed) {
+      if (primaryStreamed && !_disposed) {
+        try {
+          onSegmentServed?.call(variantIdx, segIdx);
+        } catch (_) {}
+      }
       return;
     }
 
@@ -569,6 +579,9 @@ class LocalHlsPrefetchProxy {
       request.response.add(fallback.bytes);
       try {
         await request.response.close();
+      } catch (_) {}
+      try {
+        onSegmentServed?.call(variantIdx, segIdx);
       } catch (_) {}
       return;
     }

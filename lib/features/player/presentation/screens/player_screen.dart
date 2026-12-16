@@ -77,7 +77,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   bool _handlingPlaybackError = false;
   int _consecutiveDeadSegmentSkips = 0;
   int? _lastSkippedSegmentIdx;
-  double? _lastSkippedTargetSec;
   bool _didFocusNextBanner = false;
   String? _error;
   Timer? _hideTimer;
@@ -299,7 +298,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     if (isHls && useLocalProxy) {
       _consecutiveDeadSegmentSkips = 0;
       _lastSkippedSegmentIdx = null;
-      _lastSkippedTargetSec = null;
       final proxy = LocalHlsPrefetchProxy(
         preferMaxQuality: true,
         prefetchAhead: 10,
@@ -307,6 +305,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         maxCacheBytes: 80 * 1024 * 1024,
         maxConcurrentPrefetches: 3,
         onUnrecoverableSegment: _handleUnrecoverableSegment,
+        onSegmentServed: _handleSegmentServed,
       );
       final localUri = await proxy.start(
         manifestUri: playbackUri,
@@ -430,11 +429,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     if (!controller.value.isInitialized) return;
     final pos = controller.value.position.inMilliseconds / 1000.0;
     final dur = controller.value.duration.inMilliseconds / 1000.0;
-    if (_lastSkippedTargetSec != null && pos >= _lastSkippedTargetSec! + 1.5) {
-      _consecutiveDeadSegmentSkips = 0;
-      _lastSkippedSegmentIdx = null;
-      _lastSkippedTargetSec = null;
-    }
     _recoveryPolicy.recordProgress(pos);
     _progressSync?.onProgress(currentTime: pos, duration: dur);
     _evaluateRebufferHysteresis(controller);
@@ -445,6 +439,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       _scheduleControlsHide(forceSchedule: true);
     }
     if (mounted) setState(() {});
+  }
+
+  void _handleSegmentServed(int variantIdx, int segmentIdx) {
+    if (_lastSkippedSegmentIdx == null || segmentIdx > _lastSkippedSegmentIdx!) {
+      _consecutiveDeadSegmentSkips = 0;
+      _lastSkippedSegmentIdx = null;
+    }
   }
 
   void _handleUnrecoverableSegment(
@@ -468,11 +469,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     }
 
     _lastSkippedSegmentIdx = segmentIdx;
-    _lastSkippedTargetSec = nextSec;
     _consecutiveDeadSegmentSkips += 1;
-    unawaited(controller.seekTo(Duration(milliseconds: nextMs)));
-    if (!_userPaused) {
-      unawaited(controller.play());
+    unawaited(
+      controller.seekTo(Duration(milliseconds: nextMs)).catchError((_) {}),
+    );
+    if (!_userPaused && !_isCushioning) {
+      unawaited(controller.play().catchError((_) {}));
     }
   }
 

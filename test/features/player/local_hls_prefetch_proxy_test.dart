@@ -1816,10 +1816,15 @@ video.m3u8
       await req.response.close();
     });
 
+    final unrecoverableInFallback = <int>[];
+    final servedInFallback = <int>[];
     final proxy = LocalHlsPrefetchProxy(
       prefetchAhead: 3,
       maxFetchAttempts: 2,
       retryBaseDelay: const Duration(milliseconds: 10),
+      onUnrecoverableSegment: (_, segIdx, __, ___) =>
+          unrecoverableInFallback.add(segIdx),
+      onSegmentServed: (_, segIdx) => servedInFallback.add(segIdx),
     );
     addTearDown(proxy.dispose);
 
@@ -1857,6 +1862,8 @@ video.m3u8
     expect(res1.headers.contentType?.mimeType, 'video/mp2t');
     expect(bytes1.length, validTsPayload.length);
     expect(bytes1[0], 0x47);
+    expect(unrecoverableInFallback, isEmpty);
+    expect(servedInFallback, containsAll(<int>[0, 1]));
   });
 
   test('uses bounded default timeouts and retries and notifies onUnrecoverableSegment when all variants fail', () async {
