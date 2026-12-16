@@ -53,6 +53,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   static const _seekFeedbackDuration = Duration(milliseconds: 950);
   static const _autoPlayTriggerRemainingSeconds = 15.0;
   static const _autoPlayCountdownTotal = 10;
+  static const _maxConsecutiveDeadSegmentSkips = 3;
+  static const _deadSegmentSkipOffsetSec = 0.15;
+  static const _deadSegmentEofGuardMs = 250;
 
   VideoPlayerController? _videoController;
   LocalHlsPrefetchProxy? _hlsProxy;
@@ -72,6 +75,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   bool _hasFlushedOnExit = false;
   bool _exiting = false;
   bool _handlingPlaybackError = false;
+  int _consecutiveDeadSegmentSkips = 0;
+  int? _lastSkippedSegmentIdx;
+  double? _lastSkippedTargetSec;
   bool _didFocusNextBanner = false;
   String? _error;
   Timer? _hideTimer;
@@ -291,12 +297,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         );
 
     if (isHls && useLocalProxy) {
+      _consecutiveDeadSegmentSkips = 0;
+      _lastSkippedSegmentIdx = null;
+      _lastSkippedTargetSec = null;
       final proxy = LocalHlsPrefetchProxy(
         preferMaxQuality: true,
         prefetchAhead: 10,
         maxCachedSegments: 28,
         maxCacheBytes: 80 * 1024 * 1024,
         maxConcurrentPrefetches: 3,
+        onUnrecoverableSegment: _handleUnrecoverableSegment,
       );
       final localUri = await proxy.start(
         manifestUri: playbackUri,
@@ -420,6 +430,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     if (!controller.value.isInitialized) return;
     final pos = controller.value.position.inMilliseconds / 1000.0;
     final dur = controller.value.duration.inMilliseconds / 1000.0;
+    if (_lastSkippedTargetSec != null && pos >= _lastSkippedTargetSec! + 1.5) {
+      _consecutiveDeadSegmentSkips = 0;
+      _lastSkippedSegmentIdx = null;
+      _lastSkippedTargetSec = null;
+    }
     _recoveryPolicy.recordProgress(pos);
     _progressSync?.onProgress(currentTime: pos, duration: dur);
     _evaluateRebufferHysteresis(controller);
@@ -430,6 +445,35 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       _scheduleControlsHide(forceSchedule: true);
     }
     if (mounted) setState(() {});
+  }
+
+  void _handleUnrecoverableSegment(
+    int variantIdx,
+    int segmentIdx,
+    double startSec,
+    double durationSec,
+  ) {
+    if (!mounted || _exiting) return;
+    final controller = _videoController;
+    if (controller == null || !controller.value.isInitialized) return;
+    if (_lastSkippedSegmentIdx == segmentIdx) return;
+    if (_consecutiveDeadSegmentSkips >= _maxConsecutiveDeadSegmentSkips) return;
+
+    final nextSec = startSec + durationSec + _deadSegmentSkipOffsetSec;
+    final nextMs = (nextSec * 1000).round();
+    final totalDurationMs = controller.value.duration.inMilliseconds;
+    if (totalDurationMs > 0 &&
+        nextMs >= totalDurationMs - _deadSegmentEofGuardMs) {
+      return;
+    }
+
+    _lastSkippedSegmentIdx = segmentIdx;
+    _lastSkippedTargetSec = nextSec;
+    _consecutiveDeadSegmentSkips += 1;
+    unawaited(controller.seekTo(Duration(milliseconds: nextMs)));
+    if (!_userPaused) {
+      unawaited(controller.play());
+    }
   }
 
   void _evaluateAutoPlayCountdown({

@@ -12,11 +12,12 @@ class LocalHlsPrefetchProxy {
     this.maxCacheBytes = 80 * 1024 * 1024,
     this.maxConcurrentPrefetches = 3,
     this.keepBehindSegments = 2,
-    this.maxFetchAttempts = 4,
+    this.maxFetchAttempts = 2,
     this.retryBaseDelay = const Duration(milliseconds: 250),
-    this.connectionTimeout = const Duration(seconds: 6),
-    this.responseHeaderTimeout = const Duration(seconds: 8),
-    this.chunkStallTimeout = const Duration(seconds: 6),
+    this.connectionTimeout = const Duration(seconds: 5),
+    this.responseHeaderTimeout = const Duration(seconds: 6),
+    this.chunkStallTimeout = const Duration(seconds: 5),
+    this.onUnrecoverableSegment,
   }) {
     _effectiveConcurrency = _maxAllowedConcurrency;
   }
@@ -32,6 +33,12 @@ class LocalHlsPrefetchProxy {
   final Duration connectionTimeout;
   final Duration responseHeaderTimeout;
   final Duration chunkStallTimeout;
+  final void Function(
+    int variantIdx,
+    int segmentIdx,
+    double startSec,
+    double durationSec,
+  )? onUnrecoverableSegment;
 
   HttpServer? _server;
   HttpClient? _httpClient;
@@ -97,6 +104,27 @@ class LocalHlsPrefetchProxy {
           ? durations[idx]
           : 4.0;
       total += dur;
+    }
+    return total;
+  }
+
+  double segmentDurationSeconds(int variantIdx, int segmentIdx) {
+    final durations = _variantSegmentDurations[variantIdx];
+    if (durations == null || segmentIdx < 0 || segmentIdx >= durations.length) {
+      return 4.0;
+    }
+    return durations[segmentIdx];
+  }
+
+  double segmentStartSeconds(int variantIdx, int segmentIdx) {
+    final durations = _variantSegmentDurations[variantIdx];
+    if (durations == null || segmentIdx <= 0) {
+      return 0.0;
+    }
+    var total = 0.0;
+    final limit = segmentIdx < durations.length ? segmentIdx : durations.length;
+    for (var i = 0; i < limit; i++) {
+      total += durations[i];
     }
     return total;
   }
@@ -543,6 +571,14 @@ class LocalHlsPrefetchProxy {
         await request.response.close();
       } catch (_) {}
       return;
+    }
+
+    if (!_disposed) {
+      final startSec = segmentStartSeconds(variantIdx, segIdx);
+      final durSec = segmentDurationSeconds(variantIdx, segIdx);
+      try {
+        onUnrecoverableSegment?.call(variantIdx, segIdx, startSec, durSec);
+      } catch (_) {}
     }
 
     request.response.statusCode =

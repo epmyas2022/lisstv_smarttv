@@ -1858,4 +1858,65 @@ video.m3u8
     expect(bytes1.length, validTsPayload.length);
     expect(bytes1[0], 0x47);
   });
+
+  test('uses bounded default timeouts and retries and notifies onUnrecoverableSegment when all variants fail', () async {
+    final defaultsProxy = LocalHlsPrefetchProxy();
+    expect(defaultsProxy.maxFetchAttempts, 2);
+    expect(defaultsProxy.connectionTimeout, const Duration(seconds: 5));
+    expect(defaultsProxy.responseHeaderTimeout, const Duration(seconds: 6));
+    expect(defaultsProxy.chunkStallTimeout, const Duration(seconds: 5));
+
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => upstream.close(force: true));
+
+    upstream.listen((req) async {
+      final path = req.uri.path;
+      if (path == '/media.m3u8') {
+        req.response.write('''
+#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:4
+#EXTINF:4.0,
+/seg0.ts
+#EXTINF:5.0,
+/seg1.ts
+#EXTINF:4.0,
+/seg2.ts
+#EXT-X-ENDLIST
+''');
+      } else if (path == '/seg0.ts' || path == '/seg2.ts') {
+        req.response.add(List<int>.filled(564, 0x47));
+      } else {
+        req.response.statusCode = HttpStatus.badGateway;
+      }
+      await req.response.close();
+    });
+
+    final unrecoverableCalls = <(int, int, double, double)>[];
+    final proxy = LocalHlsPrefetchProxy(
+      prefetchAhead: 0,
+      maxFetchAttempts: 1,
+      retryBaseDelay: const Duration(milliseconds: 5),
+      onUnrecoverableSegment: (vIdx, sIdx, startSec, durSec) {
+        unrecoverableCalls.add((vIdx, sIdx, startSec, durSec));
+      },
+    );
+    addTearDown(proxy.dispose);
+
+    await proxy.start(
+      manifestUri: Uri.parse('http://127.0.0.1:${upstream.port}/media.m3u8'),
+    );
+
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+
+    // Request dead seg1 (start=4.0, duration=5.0)
+    final req1 = await client.getUrl(Uri.parse('http://127.0.0.1:${proxy.port}/seg/0/1.ts'));
+    final res1 = await req1.close();
+    await res1.drain<void>();
+    expect(res1.statusCode, HttpStatus.badGateway);
+
+    expect(unrecoverableCalls.length, 1);
+    expect(unrecoverableCalls.first, (0, 1, 4.0, 5.0));
+  });
 }
