@@ -54,6 +54,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   static const _autoPlayTriggerRemainingSeconds = 15.0;
   static const _autoPlayCountdownTotal = 10;
   static const _maxConsecutiveDeadSegmentSkips = 3;
+  static const _maxTotalDeadSegmentSkipsBeforeFallback = 2;
   static const _deadSegmentSkipOffsetSec = 0.15;
   static const _deadSegmentEofGuardMs = 250;
 
@@ -76,6 +77,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   bool _exiting = false;
   bool _handlingPlaybackError = false;
   int _consecutiveDeadSegmentSkips = 0;
+  int _totalDeadSegmentSkips = 0;
   int? _lastSkippedSegmentIdx;
   bool _didFocusNextBanner = false;
   String? _error;
@@ -297,6 +299,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
     if (isHls && useLocalProxy) {
       _consecutiveDeadSegmentSkips = 0;
+      _totalDeadSegmentSkips = 0;
       _lastSkippedSegmentIdx = null;
       final proxy = LocalHlsPrefetchProxy(
         preferMaxQuality: true,
@@ -460,6 +463,22 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     if (_lastSkippedSegmentIdx == segmentIdx) return;
     if (_consecutiveDeadSegmentSkips >= _maxConsecutiveDeadSegmentSkips) return;
 
+    // If this server already dropped multiple segments in the same stream,
+    // switch to fallbackUrl at the current position instead of skipping repeatedly.
+    final fallbackUrl = _streamSource?.resolvedFallbackUrl;
+    final hasDistinctFallback = !_usingFallback &&
+        fallbackUrl != null &&
+        fallbackUrl != _activeUrl &&
+        fallbackUrl != _streamSource?.primaryUrl;
+    if (hasDistinctFallback &&
+        !_handlingPlaybackError &&
+        _totalDeadSegmentSkips + 1 >= _maxTotalDeadSegmentSkipsBeforeFallback) {
+      _handlingPlaybackError = true;
+      final resumeAt = controller.value.position.inMilliseconds / 1000.0;
+      unawaited(_switchToFallbackStream(fallbackUrl, resumeAt: resumeAt));
+      return;
+    }
+
     final nextSec = startSec + durationSec + _deadSegmentSkipOffsetSec;
     final nextMs = (nextSec * 1000).round();
     final totalDurationMs = controller.value.duration.inMilliseconds;
@@ -470,11 +489,42 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
     _lastSkippedSegmentIdx = segmentIdx;
     _consecutiveDeadSegmentSkips += 1;
+    _totalDeadSegmentSkips += 1;
     unawaited(
       controller.seekTo(Duration(milliseconds: nextMs)).catchError((_) {}),
     );
     if (!_userPaused && !_isCushioning) {
       unawaited(controller.play().catchError((_) {}));
+    }
+  }
+
+  Future<void> _switchToFallbackStream(
+    String fallbackUrl, {
+    required double resumeAt,
+  }) async {
+    try {
+      _usingFallback = true;
+      if (mounted) {
+        setState(() {
+          _loading = true;
+          _bufferingMessage = 'Cambiando a servidor de respaldo...';
+        });
+      }
+      await _initVideo(
+        fallbackUrl,
+        _streamSource?.effectiveHeaders ?? const {},
+        startSeconds: resumeAt,
+        allowFallbackSwitch: false,
+      );
+      if (mounted) {
+        setState(() => _loading = false);
+      }
+    } catch (_) {
+      if (mounted) {
+        await _handleRuntimeError();
+      }
+    } finally {
+      _handlingPlaybackError = false;
     }
   }
 
