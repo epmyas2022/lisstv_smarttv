@@ -181,9 +181,26 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     });
 
     try {
+      var hydratedRequest = request;
+      if (needsHydration) {
+        hydratedRequest = await ref
+            .read(playbackSessionResolverProvider)
+            .hydrateRequest(request);
+      }
+      if (!mounted) return;
+      _activeRequest = hydratedRequest;
+      if (hydratedRequest.startTime > _recoveryPolicy.lastKnownPositionSeconds) {
+        _recoveryPolicy.recordProgress(hydratedRequest.startTime);
+      }
+      _progressSync = PlaybackProgressSync(
+        item: hydratedRequest.toContinueWatchingItem(),
+        continueRepo: ref.read(continueWatchingRepositoryProvider),
+        tvBridge: ref.read(tvLauncherBridgeProvider),
+      );
+
       final session = await ref.read(playbackSessionResolverProvider).resolve(
-            request,
-            needsHydration: needsHydration,
+            hydratedRequest,
+            needsHydration: false,
           );
       if (!mounted) return;
       _activeRequest = session.request;
@@ -1351,6 +1368,34 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         return;
       }
 
+      final previousLink = baseReq.normalizedLink;
+      final altBaseLink = MediaFormatters.normalizeLink(item.link).split('#').first;
+      final updatedLink = isSeries
+          ? '$altBaseLink#s$season-e$episode'
+          : MediaFormatters.normalizeLink(item.link);
+      final updatedContext = <String, dynamic>{
+        ...?item.context,
+        'provider': item.provider,
+        if (isSeries) ...{'season': season, 'episode': episode},
+      };
+      final updatedRequest = baseReq.copyWith(
+        link: updatedLink,
+        provider: item.provider,
+        context: updatedContext,
+        startTime: currentPos,
+      );
+
+      _activeRequest = updatedRequest;
+      _progressSync = PlaybackProgressSync(
+        item: updatedRequest.toContinueWatchingItem(
+          currentTime: currentPos,
+        ),
+        continueRepo: ref.read(continueWatchingRepositoryProvider),
+        tvBridge: ref.read(tvLauncherBridgeProvider),
+        replacedLink: previousLink != updatedRequest.normalizedLink
+            ? previousLink
+            : null,
+      );
       _streamSource = source;
       _recoveryPolicy.reset(initialPositionSeconds: currentPos);
       _bufferPolicy.reset();

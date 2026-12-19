@@ -9,13 +9,16 @@ class PlaybackProgressSync {
     required this.item,
     required this.continueRepo,
     required this.tvBridge,
+    this.replacedLink,
   }) : _lastSavedTime = item.startTime;
 
   final ContinueWatchingItem item;
   final ContinueWatchingRepository continueRepo;
   final TvLauncherBridge tvBridge;
+  final String? replacedLink;
 
   bool _completedHandled = false;
+  bool _hasRemovedReplacedLink = false;
   double _lastSavedTime;
   double _lastRemoteSyncTime = 0;
 
@@ -54,7 +57,17 @@ class PlaybackProgressSync {
       duration: duration,
       startTime: currentTime,
     );
-    await continueRepo.upsert(updated);
+    final linkToRemove =
+        !_hasRemovedReplacedLink &&
+                replacedLink != null &&
+                replacedLink != item.normalizedLink
+            ? replacedLink
+            : null;
+    await continueRepo.upsert(updated, removeLink: linkToRemove);
+    if (linkToRemove != null) {
+      _hasRemovedReplacedLink = true;
+      await tvBridge.removeWatchNext(linkToRemove);
+    }
     await tvBridge.upsertWatchNext(
       updated.toWatchNextProgram(kindOverride: WatchNextKind.continueWatching),
     );

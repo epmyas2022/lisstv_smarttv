@@ -67,6 +67,9 @@ class PlaybackSessionResolver {
   final ContinueWatchingRepository continueRepo;
   final DetailRepository detailRepo;
 
+  Future<PlaybackRequest> hydrateRequest(PlaybackRequest request) =>
+      _hydrateRequest(request);
+
   Future<ResolvedPlaybackSession> resolve(
     PlaybackRequest initialRequest, {
     bool needsHydration = false,

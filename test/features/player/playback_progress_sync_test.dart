@@ -125,4 +125,43 @@ void main() {
       ),
     ).called(1);
   });
+
+  test('replaces broken provider link on first progress sync after switching to alternate provider', () async {
+    final repo = _MockContinueRepo();
+    final bridge = _MockTvBridge();
+    when(() => repo.upsert(any(), removeLink: any(named: 'removeLink')))
+        .thenAnswer((_) async {});
+    when(() => bridge.removeWatchNext('/serie/old-broken#s1-e3')).thenAnswer((_) async {});
+    when(() => bridge.upsertWatchNext(any())).thenAnswer((_) async {});
+
+    final sync = PlaybackProgressSync(
+      item: const ContinueWatchingItem(
+        title: 'Malcolm - 1x03',
+        image: 'https://img/e3.jpg',
+        link: '/serie/ph-2004--malcolm#s1-e3',
+        startTime: 450,
+        currentTime: 450,
+        duration: 1320,
+        provider: 'poseidonhd',
+      ),
+      continueRepo: repo,
+      tvBridge: bridge,
+      replacedLink: '/serie/old-broken#s1-e3',
+    );
+
+    await sync.onProgress(currentTime: 460, duration: 1320, force: true);
+    verify(
+      () => repo.upsert(
+        any(
+          that: isA<ContinueWatchingItem>()
+              .having((e) => e.link, 'link', '/serie/ph-2004--malcolm#s1-e3')
+              .having((e) => e.provider, 'provider', 'poseidonhd')
+              .having((e) => e.currentTime, 'currentTime', 460),
+        ),
+        removeLink: '/serie/old-broken#s1-e3',
+      ),
+    ).called(1);
+    verify(() => bridge.removeWatchNext('/serie/old-broken#s1-e3')).called(1);
+    verify(() => bridge.upsertWatchNext(any())).called(1);
+  });
 }
